@@ -171,165 +171,50 @@ export const sampleVendors: Omit<Vendor, 'id'>[] = [
   }
 ];
 
+export async function purgeSampleDemoDataIfPresent() {
+  try {
+    // 1. Check if fake sample items exist
+    const sampleBarcodes = new Set([
+      '8901001', '8901002', '8901003', '8901004', '8901005', '8901030', '8901031', '8901032',
+      '8901033', '8901034', '8901035', '8901036', '8906007', '8906008', '8901262', '8901058',
+      '8901725', '8901726', '8901727', '8901728', '8901057', '8901059', '8901060', '8901038',
+      '8901039', '8901040', '8901041', '8901719', '8901720', '8901721', '8901722'
+    ]);
+    const itemsToDelete = await db.items.filter(it => Boolean(it.barcode && sampleBarcodes.has(it.barcode))).toArray();
+    for (const it of itemsToDelete) {
+      if (it.id) await db.items.delete(it.id);
+    }
+
+    // 2. Check if fake sample customers exist
+    const sampleCustNames = new Set([
+      'रमेश कुमार (वर्मा जी)', 'सोनू शर्मा (पंडित जी)', 'विक्रम यादव (ठेकेदार)',
+      'सुनील गुप्ता (दुकान वाले)', 'दिनेश कुमार साहू'
+    ]);
+    const custsToDelete = await db.customers.filter(c => sampleCustNames.has(c.name)).toArray();
+    for (const c of custsToDelete) {
+      if (c.id) {
+        await db.customers.delete(c.id);
+        await db.ledger.where('customerName').equals(c.name).delete();
+      }
+    }
+
+    // 3. Check if fake sample vendors exist
+    const sampleVendNames = new Set(['श्री राम ट्रेडिंग कंपनी', 'अग्रवाल ऑयल्स डिपो', 'गुप्ता किराना एजेंसी']);
+    const vendsToDelete = await db.vendors.filter(v => sampleVendNames.has(v.name)).toArray();
+    for (const v of vendsToDelete) {
+      if (v.id) {
+        await db.vendors.delete(v.id);
+        await db.vendorLedger.where('vendorName').equals(v.name).delete();
+      }
+    }
+  } catch (e) {
+    console.warn('Error purging demo data:', e);
+  }
+}
+
 export async function initializeDatabaseIfEmpty() {
-  const itemCount = await db.items.count();
-  if (itemCount === 0) {
-    await db.items.bulkAdd(sampleItems as any);
-  }
-
-  const customerCount = await db.customers.count();
-  if (customerCount === 0) {
-    const custIds = await db.customers.bulkAdd(sampleCustomers as any, { allKeys: true });
-    
-    // Seed initial ledger entries for these customers so ledger has realistic history
-    const now = Date.now();
-    const day = 24 * 3600 * 1000;
-
-    // Ramesh (Balance 850)
-    await db.ledger.bulkAdd([
-      {
-        customerId: custIds[0] as number,
-        customerName: 'रमेश कुमार (वर्मा जी)',
-        type: 'DEBIT',
-        amount: 1500,
-        paymentMode: 'BILL',
-        invoiceNumber: 'INV-1001',
-        description: 'मासिक किराना राशन (आटा, दाल, तेल)',
-        runningBalance: 1500,
-        syncedToGoogle: false,
-        createdAt: now - 20 * day
-      },
-      {
-        customerId: custIds[0] as number,
-        customerName: 'रमेश कुमार (वर्मा जी)',
-        type: 'CREDIT',
-        amount: 650,
-        paymentMode: 'UPI',
-        description: 'Google Pay से जमा किया',
-        runningBalance: 850,
-        syncedToGoogle: false,
-        createdAt: now - 5 * day
-      }
-    ]);
-
-    // Sonu Sharma (Balance 1650)
-    await db.ledger.bulkAdd([
-      {
-        customerId: custIds[1] as number,
-        customerName: 'सोनू शर्मा (पंडित जी)',
-        type: 'DEBIT',
-        amount: 2150,
-        paymentMode: 'BILL',
-        invoiceNumber: 'INV-1002',
-        description: 'त्योहार की सामग्री व घी, तेल',
-        runningBalance: 2150,
-        syncedToGoogle: false,
-        createdAt: now - 25 * day
-      },
-      {
-        customerId: custIds[1] as number,
-        customerName: 'सोनू शर्मा (पंडित जी)',
-        type: 'CREDIT',
-        amount: 500,
-        paymentMode: 'CASH',
-        description: 'दुकान पर नकद जमा किया',
-        runningBalance: 1650,
-        syncedToGoogle: false,
-        createdAt: now - 8 * day
-      }
-    ]);
-
-    // Vikram Yadav (Balance 3200 - DANGER)
-    await db.ledger.bulkAdd([
-      {
-        customerId: custIds[2] as number,
-        customerName: 'विक्रम यादव (ठेकेदार)',
-        type: 'DEBIT',
-        amount: 2200,
-        paymentMode: 'BILL',
-        invoiceNumber: 'INV-1003',
-        description: 'मजदूरों का राशन',
-        runningBalance: 2200,
-        syncedToGoogle: false,
-        createdAt: now - 35 * day
-      },
-      {
-        customerId: custIds[2] as number,
-        customerName: 'विक्रम यादव (ठेकेदार)',
-        type: 'DEBIT',
-        amount: 1000,
-        paymentMode: 'BILL',
-        invoiceNumber: 'INV-1004',
-        description: 'अतिरिक्त तेल, चीनी, चायपत्ती',
-        runningBalance: 3200,
-        syncedToGoogle: false,
-        createdAt: now - 12 * day
-      }
-    ]);
-  }
-
-  // Vendors & Vendor Ledger
-  const vendorCount = await db.vendors.count();
-  if (vendorCount === 0) {
-    const vendorIds = await db.vendors.bulkAdd(sampleVendors as any, { allKeys: true });
-    const now = Date.now();
-    const day = 24 * 3600 * 1000;
-
-    // Seed realistic purchase entries (including Sugar purchase e.g. 10 kg total 500, paid 200, due 300)
-    await db.vendorLedger.bulkAdd([
-      {
-        vendorId: vendorIds[0] as number,
-        vendorName: 'श्री राम ट्रेडिंग कंपनी',
-        type: 'PURCHASE',
-        amount: 500,
-        paidAmount: 200,
-        dueAmount: 300,
-        paymentMode: 'CASH',
-        itemName: 'चीनी (सफेद दानेदार)',
-        itemQuantity: 10,
-        itemUnit: 'KG',
-        unitCostPrice: 50,
-        billNumber: 'SR-104',
-        description: 'माल खरीद: चीनी (10 KG @ ₹50/KG) - ₹200 नकद दिया, ₹300 उधार',
-        runningBalance: 300,
-        createdAt: now - 10 * day
-      },
-      {
-        vendorId: vendorIds[0] as number,
-        vendorName: 'श्री राम ट्रेडिंग कंपनी',
-        type: 'PURCHASE',
-        amount: 3500,
-        paidAmount: 600,
-        dueAmount: 2900,
-        paymentMode: 'UPI',
-        itemName: 'अरहर / तूर दाल',
-        itemQuantity: 25,
-        itemUnit: 'KG',
-        unitCostPrice: 140,
-        billNumber: 'SR-112',
-        description: 'माल खरीद: अरहर दाल (25 KG @ ₹140/KG)',
-        runningBalance: 3200,
-        createdAt: now - 3 * day
-      },
-      {
-        vendorId: vendorIds[1] as number,
-        vendorName: 'अग्रवाल ऑयल्स डिपो',
-        type: 'PURCHASE',
-        amount: 3100,
-        paidAmount: 1550,
-        dueAmount: 1550,
-        paymentMode: 'UPI',
-        itemName: 'फॉर्च्यून सरसों तेल (1L)',
-        itemQuantity: 20,
-        itemUnit: 'PACKET',
-        unitCostPrice: 155,
-        billNumber: 'AG-902',
-        description: 'माल खरीद: 20 पैकेट फॉर्च्यून सरसों तेल (आधा भुगतान किया)',
-        runningBalance: 1550,
-        createdAt: now - 5 * day
-      }
-    ]);
-  }
+  // Purge any previously seeded fake demo data so Google Sheets is the Single Source of Truth
+  await purgeSampleDemoDataIfPresent();
 
   // Settings
   const settingsRecord = await db.settings.get('shop_settings');

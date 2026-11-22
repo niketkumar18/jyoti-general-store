@@ -25,7 +25,7 @@ import { initialSettings, sampleItems, sampleCustomers } from '../../db/seedData
 
 export const SettingsScreen: React.FC = () => {
   const { language, t } = useLanguage();
-  const { settings, updateSettings, isSyncing, syncNow } = useSettings();
+  const { settings, updateSettings, isSyncing, syncNow, forceResetFromCloud } = useSettings();
 
   const [formData, setFormData] = useState({ ...settings });
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -42,6 +42,18 @@ export const SettingsScreen: React.FC = () => {
     } catch (err: any) {
       setSyncStatusMsg('सिंक त्रुटि: ' + (err?.message || 'कनेक्शन विफल'));
       setTimeout(() => setSyncStatusMsg(null), 4000);
+    }
+  };
+
+  const handleForceReset = async () => {
+    setSyncStatusMsg(null);
+    try {
+      const msg = await forceResetFromCloud();
+      setSyncStatusMsg(msg);
+      setTimeout(() => setSyncStatusMsg(null), 5000);
+    } catch (err: any) {
+      setSyncStatusMsg('त्रुटि: ' + (err?.message || 'कनेक्शन विफल'));
+      setTimeout(() => setSyncStatusMsg(null), 5000);
     }
   };
 
@@ -418,6 +430,16 @@ export const SettingsScreen: React.FC = () => {
               >
                 <RefreshCw className={`w-3.5 h-3.5 text-emerald-400 ${isSyncing ? 'animate-spin' : ''}`} />
                 <span>{isSyncing ? 'सिंक हो रहा है...' : '🔄 ताज़ा करें (Sync)'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleForceReset}
+                disabled={isSyncing}
+                title="Google Sheet से सभी डिवाइस को एक समान करें"
+                className="flex-1 sm:flex-none px-4 py-2.5 bg-amber-500 hover:bg-amber-600 active:scale-95 disabled:opacity-50 text-slate-950 text-xs font-black rounded-xl shadow flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+              >
+                <span>⚡ सभी डिवाइस एक समान करें (Force Cloud Sync)</span>
               </button>
             </div>
           </div>

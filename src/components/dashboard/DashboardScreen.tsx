@@ -34,6 +34,7 @@ import type { Customer, Vendor } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
+import { parseDateCell } from '../../utils/googleSheetsSync';
 import { VendorPurchaseModal } from '../khata/VendorPurchaseModal';
 import { ReceivePaymentModal } from '../khata/ReceivePaymentModal';
 import { CalculatorModal } from '../common/CalculatorModal';
@@ -44,7 +45,7 @@ interface DashboardScreenProps {
 
 export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) => {
   const { language, t } = useLanguage();
-  const { settings } = useSettings();
+  const { settings, isSyncing, forceResetFromCloud } = useSettings();
 
   // Modals state
   const [isVendorPurchaseModalOpen, setIsVendorPurchaseModalOpen] = useState(false);
@@ -104,7 +105,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
 
     invoices.forEach((inv) => {
       allTimeSales += inv.grandTotal;
-      if (inv.createdAt >= startOfToday) {
+      const invCreatedAt = parseDateCell(inv.createdAt);
+      if (invCreatedAt >= startOfToday) {
         todaySales += inv.grandTotal;
       }
       if (inv.paymentMethod === 'CASH') totalCashReceived += inv.paidAmount;
@@ -151,7 +153,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
         id: `inv-${inv.id}`,
         title: inv.customerName || 'नकद ग्राहक (Walk-in)',
         subtitle: `बिल इनवॉइस #${inv.invoiceNumber}`,
-        date: inv.createdAt,
+        date: parseDateCell(inv.createdAt),
         amount: inv.grandTotal,
         type: 'INVOICE',
         isDue,
@@ -166,7 +168,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
           id: `pay-${e.id}`,
           title: e.customerName,
           subtitle: `पेमेंट-इन जमा (${e.paymentMode || 'नकद'})`,
-          date: e.createdAt,
+          date: parseDateCell(e.createdAt),
           amount: e.amount,
           type: 'CUSTOMER_PAYMENT',
           isDue: false
@@ -181,7 +183,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
           id: `vp-${v.id}`,
           title: v.vendorName,
           subtitle: `माल खरीद: ${v.itemName || v.description} ${v.billNumber ? `(#${v.billNumber})` : ''}`,
-          date: v.createdAt,
+          date: parseDateCell(v.createdAt),
           amount: v.amount,
           type: 'VENDOR_PURCHASE',
           isDue: (v.dueAmount || 0) > 0,
@@ -268,6 +270,17 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
               >
                 <span>📊 Google Sheet खोलें ↗</span>
               </a>
+              <button
+                onClick={async () => {
+                  const msg = await forceResetFromCloud();
+                  alert(msg);
+                }}
+                disabled={isSyncing}
+                title="Google Sheet से पूरा डेटा दोबारा लोड करें"
+                className="px-3.5 py-1.5 bg-amber-400 hover:bg-amber-300 active:scale-95 text-amber-950 font-black text-xs rounded-lg transition-all inline-flex items-center gap-1 shadow-sm cursor-pointer disabled:opacity-50"
+              >
+                <span>{isSyncing ? 'सिंक हो रहा है...' : '⚡ सभी डिवाइस एक समान करें (Force Cloud Sync)'}</span>
+              </button>
               <button
                 onClick={() => onNavigate('settings')}
                 className="px-3 py-1.5 bg-white/15 hover:bg-white/25 active:scale-95 text-white font-bold text-xs rounded-lg transition-all inline-flex items-center gap-1 cursor-pointer"

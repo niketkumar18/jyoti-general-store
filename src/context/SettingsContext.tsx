@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useRef } from 'r
 import type { ShopSettings } from '../types';
 import { initialSettings, initializeDatabaseIfEmpty, DEFAULT_GOOGLE_SHEETS_URL, DEFAULT_GOOGLE_SHEET_DOCUMENT_URL } from '../db/seedData';
 import { db } from '../db';
-import { syncTwoWay, syncPendingToGoogleSheets, syncFullDatabaseToGoogleSheets } from '../utils/googleSheetsSync';
+import { syncTwoWay, syncPendingToGoogleSheets, syncFullDatabaseToGoogleSheets, forceCloudResetFromGoogleSheets } from '../utils/googleSheetsSync';
 
 interface SettingsContextType {
   settings: ShopSettings;
@@ -11,6 +11,7 @@ interface SettingsContextType {
   isSyncing: boolean;
   syncNow: () => Promise<string>;
   syncFullNow: () => Promise<string>;
+  forceResetFromCloud: () => Promise<string>;
   triggerSilentSync: () => void;
 }
 
@@ -153,12 +154,12 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('focus', handleFocus);
 
-    // Periodic fast 2-way sync every 10 seconds in the background (Multi-device live sync)
+    // Periodic fast 2-way sync every 25 seconds in the background (Multi-device live sync)
     const interval = setInterval(() => {
       if (settingsRef.current.googleSheetsUrl && navigator.onLine) {
         triggerSilentTwoWaySync(settingsRef.current.googleSheetsUrl, settingsRef.current.googleSheetDocumentUrl);
       }
-    }, 10000);
+    }, 25000);
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -182,10 +183,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setIsSyncing(true);
     isSyncingRef.current = true;
     try {
-      // If a background sync is already in flight, await it; otherwise start a fresh sync
-      const res = inFlightSyncRef.current
-        ? await inFlightSyncRef.current
-        : await syncTwoWay(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
+      const res = await syncTwoWay(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
       if (res && res.success) {
         await updateSettings({ lastSyncedAt: Date.now() });
       }
@@ -218,8 +216,28 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   };
 
+  const forceResetFromCloud = async (): Promise<string> => {
+    if (!settings.googleSheetsUrl) {
+      return 'कृपया पहले सेटिंग्स में Google Sheets URL दर्ज करें';
+    }
+    setIsSyncing(true);
+    isSyncingRef.current = true;
+    try {
+      const res = await forceCloudResetFromGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
+      if (res.success) {
+        await updateSettings({ lastSyncedAt: Date.now() });
+      }
+      return res.message;
+    } catch (e: any) {
+      return e?.message || 'डेटा लोड करने में विफल';
+    } finally {
+      isSyncingRef.current = false;
+      setIsSyncing(false);
+    }
+  };
+
   return (
-    <SettingsContext.Provider value={{ settings, updateSettings, isOnline, isSyncing, syncNow, syncFullNow, triggerSilentSync }}>
+    <SettingsContext.Provider value={{ settings, updateSettings, isOnline, isSyncing, syncNow, syncFullNow, forceResetFromCloud, triggerSilentSync }}>
       {children}
     </SettingsContext.Provider>
   );
