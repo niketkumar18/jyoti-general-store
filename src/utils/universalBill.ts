@@ -32,7 +32,7 @@ export function invoiceToUniversalBill(
     createdAt: invoice.createdAt,
     dueDate: dueDate,
     partyType: 'CUSTOMER',
-    partyName: invoice.customerName || 'ग्राहक (Customer)',
+    partyName: invoice.customerName || 'नकद ग्राहक (Walk-in)',
     partyMobile: invoice.customerMobile,
     items: (invoice.items || []).map((it, idx) => ({
       id: it.itemId || idx,
@@ -64,7 +64,6 @@ export function vendorLedgerToUniversalBill(
   vendor: Vendor,
   shop?: ShopSettings
 ): UniversalBill {
-  // Extract item rows
   let billItems: UniversalBillItem[] = [];
 
   if (entry.items && entry.items.length > 0) {
@@ -109,18 +108,21 @@ export function vendorLedgerToUniversalBill(
 
   const billNo = entry.billNumber
     ? `${entry.billNumber}`
-    : `PUR-${entry.id || Math.floor(entry.createdAt / 1000)}`;
+    : `MJ/PUR/${entry.id || Math.floor(entry.createdAt / 1000)}`;
 
   const numPaid = typeof entry.paidAmount === 'number' ? entry.paidAmount : 0;
   const numDue = typeof entry.dueAmount === 'number'
     ? entry.dueAmount
     : Math.max(0, Number((entry.amount - numPaid).toFixed(2)));
 
+  const dueDate = entry.createdAt + 7 * 24 * 60 * 60 * 1000;
+
   return {
     id: entry.id,
     billType: 'PURCHASE',
     billNumber: billNo,
     createdAt: entry.createdAt,
+    dueDate: dueDate,
     partyType: 'VENDOR',
     partyName: vendor.name,
     partyFirm: vendor.firmName,
@@ -141,7 +143,7 @@ export function vendorLedgerToUniversalBill(
 }
 
 /**
- * Generates the clean A4 HTML body for either Customer Sales Invoice or Supplier Purchase Bill.
+ * Generates the clean A4 HTML body matching the official myBillBook template attached by the user.
  */
 export function getUniversalBillBodyHtml(
   bill: UniversalBill,
@@ -150,6 +152,7 @@ export function getUniversalBillBodyHtml(
   const isPurchase = bill.billType === 'PURCHASE';
   const totalQty = bill.items.reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
   const formattedQty = Number(totalQty).toFixed(totalQty % 1 === 0 ? 0 : 2);
+  const dueDateTimestamp = bill.dueDate || (bill.createdAt + 7 * 24 * 60 * 60 * 1000);
 
   const itemsRows = bill.items
     .map(
@@ -161,9 +164,9 @@ export function getUniversalBillBodyHtml(
           ${it.isComplementary ? '<span style="font-size: 9px; font-weight: 800; color: #6b21a8; background: #f3e8ff; border: 1px solid #d8b4fe; padding: 1px 5px; border-radius: 3px; margin-left: 6px;">[🎁 मुफ्त / Free]</span>' : ''}
           ${!it.isComplementary && it.discountPercentage ? `<span style="font-size: 9px; color: #b45309; font-weight: 600; display: block; margin-top: 1px;">(${it.discountPercentage}% छूट @ ₹${Number(it.rate).toFixed(2)})</span>` : ''}
         </td>
-        <td style="padding: 6px 8px; border-right: 1px solid #e2e8f0; text-align: center; color: #334155; width: 75px; font-weight: 600;">${it.quantity} ${it.unit}</td>
-        <td style="padding: 6px 8px; border-right: 1px solid #e2e8f0; text-align: right; color: #334155; width: 75px; font-weight: 500;">${it.isComplementary ? '₹0.00' : '₹' + Number(it.rate).toFixed(2)}</td>
-        <td style="padding: 6px 8px; text-align: right; font-weight: 800; color: #0f172a; width: 85px;">${it.isComplementary ? '₹0.00' : '₹' + Number(it.total).toFixed(2)}</td>
+        <td style="padding: 6px 8px; border-right: 1px solid #e2e8f0; text-align: center; color: #334155; width: 90px; font-weight: 600;">${it.quantity} ${it.unit}</td>
+        <td style="padding: 6px 8px; border-right: 1px solid #e2e8f0; text-align: right; color: #334155; width: 85px; font-weight: 500;">${it.isComplementary ? '₹0.00' : '₹' + Number(it.rate).toFixed(2)}</td>
+        <td style="padding: 6px 8px; text-align: right; font-weight: 800; color: #0f172a; width: 95px;">${it.isComplementary ? '₹0.00' : '₹' + Number(it.total).toFixed(2)}</td>
       </tr>
     `
     )
@@ -179,7 +182,7 @@ export function getUniversalBillBodyHtml(
           <!-- Shop Monogram Logo -->
           <div style="width: 70px; height: 70px; border: 1.5px solid #b48a44; padding: 3px; border-radius: 4px; text-align: center; background: #fffdf8; display: flex; flex-direction: column; align-items: center; justify-content: center; shrink-0: 0;">
             <div style="font-weight: 900; font-size: 11px; color: #996d2e; line-height: 1.2;">M/S JYOTI</div>
-            <div style="font-size: 8px; font-weight: 700; color: #b48a44; text-transform: uppercase;">${isPurchase ? 'STOCK INWARD' : 'GEN STORE'}</div>
+            <div style="font-size: 8px; font-weight: 700; color: #b48a44; text-transform: uppercase;">GEN STORE</div>
           </div>
 
           <!-- Shop Center Info -->
@@ -198,40 +201,40 @@ export function getUniversalBillBodyHtml(
             </div>
           </div>
 
-          <!-- Right Badge: BILL OF SUPPLY vs PURCHASE INWARD VOUCHER -->
+          <!-- Right Badge: BILL OF SUPPLY vs PURCHASE BILL -->
           <div style="text-align: right; min-width: 140px;">
-            <div style="font-size: 14px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.5px; color: #0f172a;">
-              ${isPurchase ? 'PURCHASE INWARD VOUCHER' : 'BILL OF SUPPLY'}
+            <div style="font-size: 15px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.5px; color: #0f172a;">
+              ${isPurchase ? 'PURCHASE BILL' : 'BILL OF SUPPLY'}
             </div>
-            <div style="font-size: 10px; font-weight: 800; color: #b48a44; margin-top: 1px;">
-              ${isPurchase ? 'माल खरीद रसीद (आवक पर्चा)' : 'विक्रय बीजक'}
+            <div style="font-size: 10px; font-weight: 800; color: #996d2e; margin-top: 1px;">
+              ${isPurchase ? 'खरीद बीजक' : 'विक्रय बीजक'}
             </div>
             <div style="display: inline-block; margin-top: 4px; border: 1px solid #b48a44; background: #fdfbf6; padding: 2px 7px; font-size: 9px; font-weight: 800; text-transform: uppercase; border-radius: 2px; color: #475569;">
-              ${isPurchase ? 'OFFICIAL STORE COPY' : 'ORIGINAL FOR RECIPIENT'}
+              ORIGINAL FOR RECIPIENT
             </div>
           </div>
         </div>
 
-        <!-- Meta Strip (Bill #, Date, Status/Due Date) -->
+        <!-- Meta 3-Column Strip: INVOICE NO., INVOICE DATE, DUE DATE -->
         <div style="display: flex; justify-content: space-between; border-top: 1px solid rgba(180, 138, 68, 0.4); border-bottom: 1px solid rgba(180, 138, 68, 0.4); padding: 7px 0; background: #fdfbf7; margin: 10px 0; text-align: center; font-size: 11px;">
           <div style="flex: 1; border-right: 1px solid rgba(180, 138, 68, 0.3);">
             <div style="font-size: 9px; color: #64748b; font-weight: 700; text-transform: uppercase;">
-              ${isPurchase ? 'Challan / Bill No.' : 'Invoice No.'}
+              INVOICE NO.
             </div>
             <div style="font-weight: 900; color: #0f172a;">#${bill.billNumber}</div>
           </div>
           <div style="flex: 1; border-right: 1px solid rgba(180, 138, 68, 0.3);">
             <div style="font-size: 9px; color: #64748b; font-weight: 700; text-transform: uppercase;">
-              ${isPurchase ? 'Purchase Date' : 'Invoice Date'}
+              INVOICE DATE
             </div>
             <div style="font-weight: 800; color: #0f172a;">${formatDateDMY(bill.createdAt)}</div>
           </div>
           <div style="flex: 1;">
             <div style="font-size: 9px; color: #64748b; font-weight: 700; text-transform: uppercase;">
-              ${isPurchase ? 'Payment Status' : 'Due Date'}
+              DUE DATE
             </div>
-            <div style="font-weight: 800; color: ${isPurchase ? (bill.dueAmount > 0 ? '#b91c1c' : '#047857') : '#0f172a'};">
-              ${isPurchase ? (bill.dueAmount > 0 ? 'उधार बाकी (Credit Due)' : 'पूर्ण चुकता (Paid)') : formatDateDMY(bill.dueDate || (bill.createdAt + 7 * 86400000))}
+            <div style="font-weight: 800; color: #0f172a;">
+              ${formatDateDMY(dueDateTimestamp)}
             </div>
           </div>
         </div>
@@ -241,23 +244,23 @@ export function getUniversalBillBodyHtml(
           ${
             isPurchase
               ? `
-            <!-- Left: Supplier / Vendor -->
+            <!-- Left: Supplier (Bill From) -->
             <div style="flex: 1; padding: 7px 10px; border-right: 1px solid rgba(180, 138, 68, 0.3);">
               <div style="font-size: 9px; font-weight: 900; color: #64748b; text-transform: uppercase;">
-                Supplier / Mahajan (माल सप्लायर):
+                BILL FROM (SUPPLIER):
               </div>
               <div style="font-size: 13px; font-weight: 900; color: #0f172a; margin-top: 1px;">
                 ${bill.partyFirm || bill.partyName}
               </div>
-              ${bill.partyFirm ? `<div style="color: #475569; font-weight: 600; font-size: 10px; margin-top: 1px;">संपर्क व्यक्ति: ${bill.partyName}</div>` : ''}
+              ${bill.partyFirm && bill.partyName && bill.partyFirm !== bill.partyName ? `<div style="color: #475569; font-weight: 600; font-size: 10px; margin-top: 1px;">संपर्क: ${bill.partyName}</div>` : ''}
               ${bill.partyMobile ? `<div style="color: #475569; margin-top: 1px; font-size: 10px;">📞 ${bill.partyMobile}</div>` : ''}
-              ${bill.partyAddress ? `<div style="color: #64748b; margin-top: 1px; font-size: 10px;">📍 ${bill.partyAddress}</div>` : ''}
+              <div style="color: #475569; margin-top: 1px; font-size: 10px;">Place of Supply: <b style="color: #0f172a;">${bill.placeOfSupply || shop.placeOfSupply || 'Bihar'}</b></div>
             </div>
 
-            <!-- Right: Inward Recipient Store -->
+            <!-- Right: Bill To (Buyer Store) -->
             <div style="flex: 1; padding: 7px 10px;">
               <div style="font-size: 9px; font-weight: 900; color: #64748b; text-transform: uppercase;">
-                Inward Destination (माल आवक दुकान):
+                BILL TO (BUYER):
               </div>
               <div style="font-size: 13px; font-weight: 900; color: #0f172a; margin-top: 1px;">
                 ${shop.shopName || 'M/S JYOTI GENERAL STORE'}
@@ -266,23 +269,23 @@ export function getUniversalBillBodyHtml(
                 GSTIN: <b style="color: #0f172a;">${shop.gstin || '10AOGPC3358B2ZR'}</b>
               </div>
               <div style="color: #64748b; margin-top: 1px; font-size: 10px;">
-                📍 ${shop.address || 'महावीर स्थान मेघपुर दीप मार्केट, Bihar'}
+                ${shop.address || 'Bihar, India'}
               </div>
             </div>
           `
               : `
             <!-- Left: Bill To -->
             <div style="flex: 1; padding: 7px 10px; border-right: 1px solid rgba(180, 138, 68, 0.3);">
-              <div style="font-size: 9px; font-weight: 900; color: #64748b; text-transform: uppercase;">Bill To:</div>
-              <div style="font-size: 13px; font-weight: 900; color: #0f172a; margin-top: 1px;">${bill.partyName || 'ग्राहक'}</div>
+              <div style="font-size: 9px; font-weight: 900; color: #64748b; text-transform: uppercase;">BILL TO:</div>
+              <div style="font-size: 13px; font-weight: 900; color: #0f172a; margin-top: 1px;">${bill.partyName || 'नकद ग्राहक (Walk-in)'}</div>
               ${bill.partyMobile ? `<div style="color: #475569; margin-top: 1px; font-size: 10px;">📞 ${bill.partyMobile}</div>` : ''}
               <div style="color: #475569; margin-top: 1px; font-size: 10px;">Place of Supply: <b style="color: #0f172a;">${bill.placeOfSupply || shop.placeOfSupply || 'Bihar'}</b></div>
             </div>
 
             <!-- Right: Ship To -->
             <div style="flex: 1; padding: 7px 10px;">
-              <div style="font-size: 9px; font-weight: 900; color: #64748b; text-transform: uppercase;">Ship To:</div>
-              <div style="font-size: 13px; font-weight: 900; color: #0f172a; margin-top: 1px;">${bill.partyName || 'ग्राहक'}</div>
+              <div style="font-size: 9px; font-weight: 900; color: #64748b; text-transform: uppercase;">SHIP TO:</div>
+              <div style="font-size: 13px; font-weight: 900; color: #0f172a; margin-top: 1px;">${bill.partyName || 'नकद ग्राहक (Walk-in)'}</div>
               ${bill.partyMobile ? `<div style="color: #475569; margin-top: 1px; font-size: 10px;">📞 ${bill.partyMobile}</div>` : ''}
               <div style="color: #64748b; margin-top: 1px; font-size: 10px;">Bihar, India</div>
             </div>
@@ -290,22 +293,22 @@ export function getUniversalBillBodyHtml(
           }
         </div>
 
-        <!-- Items Table -->
+        <!-- Items Table with exact Headers: क्र. | ITEMS | मात्रा (QTY.) | RATE | TOTAL -->
         <table style="width: 100%; border-collapse: collapse; border: 1px solid rgba(180, 138, 68, 0.6); margin-bottom: 10px;">
           <thead>
             <tr style="background: #f9f5ec; font-size: 10px; font-weight: 900; text-transform: uppercase; border-bottom: 1px solid rgba(180, 138, 68, 0.6);">
               <th style="padding: 6px 8px; border-right: 1px solid rgba(180, 138, 68, 0.4); width: 35px; text-align: center;">क्र.</th>
               <th style="padding: 6px 8px; border-right: 1px solid rgba(180, 138, 68, 0.4); text-align: left;">
-                ${isPurchase ? 'खरीदा गया सामान (Purchased Items)' : 'Items'}
+                ITEMS
               </th>
-              <th style="padding: 6px 8px; border-right: 1px solid rgba(180, 138, 68, 0.4); width: 75px; text-align: center;">
-                मात्रा (Qty.)
+              <th style="padding: 6px 8px; border-right: 1px solid rgba(180, 138, 68, 0.4); width: 90px; text-align: center;">
+                मात्रा (QTY.)
               </th>
-              <th style="padding: 6px 8px; border-right: 1px solid rgba(180, 138, 68, 0.4); width: 75px; text-align: right;">
-                ${isPurchase ? 'खरीद दर (Cost Rate)' : 'Rate'}
+              <th style="padding: 6px 8px; border-right: 1px solid rgba(180, 138, 68, 0.4); width: 85px; text-align: right;">
+                RATE
               </th>
-              <th style="padding: 6px 8px; width: 85px; text-align: right;">
-                ${isPurchase ? 'कुल लागत (Total)' : 'Total'}
+              <th style="padding: 6px 8px; width: 95px; text-align: right;">
+                TOTAL
               </th>
             </tr>
           </thead>
@@ -313,7 +316,7 @@ export function getUniversalBillBodyHtml(
             ${itemsRows}
             <tr style="background: #faf6ee; font-weight: 900; border-top: 2px solid rgba(180, 138, 68, 0.6); font-size: 11px; page-break-inside: avoid; break-inside: avoid;">
               <td colspan="2" style="padding: 6px 8px; text-align: right; border-right: 1px solid #cbd5e1; text-transform: uppercase;">
-                ${isPurchase ? 'कुल योग (TOTAL)' : 'SUBTOTAL'}
+                SUBTOTAL
               </td>
               <td style="padding: 6px 8px; text-align: center; border-right: 1px solid #cbd5e1;">${formattedQty}</td>
               <td style="padding: 6px 8px; border-right: 1px solid #cbd5e1;"></td>
@@ -327,14 +330,14 @@ export function getUniversalBillBodyHtml(
           <!-- Left: Terms & Khata Status -->
           <div style="flex: 1; font-size: 10px; color: #475569;">
             <div style="font-weight: 900; color: #334155; text-transform: uppercase; margin-bottom: 3px;">
-              ${isPurchase ? 'स्टॉक प्राप्ति व नियम (Inward Terms):' : 'Terms and Conditions:'}
+              TERMS AND CONDITIONS:
             </div>
             <ol style="margin: 0; padding-left: 14px; line-height: 1.5;">
               ${
                 isPurchase
                   ? `
                 <li>All purchased goods received in good condition and stock updated in inventory.</li>
-                <li>Verified and approved for payment as per store ledger records.</li>
+                <li>All disputes are subject to Sursand jurisdiction only.</li>
               `
                   : `
                 <li>Goods once sold will not be taken back or exchanged.</li>
@@ -347,7 +350,7 @@ export function getUniversalBillBodyHtml(
               typeof bill.partyRunningBalance === 'number' && bill.partyRunningBalance > 0
                 ? `
               <div style="margin-top: 6px; padding: 5px 8px; background: ${isPurchase ? '#f1f5f9' : '#fef3c7'}; border: 1px solid ${isPurchase ? '#cbd5e1' : '#fde68a'}; border-radius: 4px; font-weight: 700; color: ${isPurchase ? '#1e293b' : '#92400e'}; font-size: 10px;">
-                📌 ${isPurchase ? 'सप्लायर खाते में कुल बकाया देनदारी (Owed Debt):' : 'ग्राहक खाते में कुल शेष बकाया:'} ₹${Number(bill.partyRunningBalance).toFixed(2)}
+                📌 ${isPurchase ? 'सप्लायर खाते में कुल बकाया देनदारी:' : 'ग्राहक खाते में कुल शेष बकाया:'} ₹${Number(bill.partyRunningBalance).toFixed(2)}
               </div>
             `
                 : ''
@@ -357,7 +360,7 @@ export function getUniversalBillBodyHtml(
               bill.dueAmount > 0
                 ? `
               <div style="margin-top: 4px; padding: 5px 8px; background: #ffe4e6; border: 1px solid #fecdd3; border-radius: 4px; font-weight: 800; color: #9f1239; font-size: 10px;">
-                ⚠️ ${isPurchase ? 'इस खरीद पर बाकी देनदारी (Unpaid):' : 'इस बिल पर बाज़ार उधारी बाकी:'} ₹${Number(bill.dueAmount).toFixed(2)}
+                ⚠️ ${isPurchase ? 'इस खरीद पर बाकी देनदारी:' : 'इस बिल पर बाज़ार उधारी बाकी:'} ₹${Number(bill.dueAmount).toFixed(2)}
               </div>
             `
                 : ''
@@ -378,15 +381,15 @@ export function getUniversalBillBodyHtml(
                   : ''
               }
               <div style="display: flex; justify-content: space-between; padding: 5px 6px; font-size: 12px; font-weight: 900; background: #f8f3e6; border-top: 2px solid #b48a44; border-bottom: 2px solid #b48a44;">
-                <span>${isPurchase ? 'Total Purchase Cost:' : 'Total Amount:'}</span>
+                <span>Total Amount:</span>
                 <span>₹${Number(bill.grandTotal).toFixed(2)}</span>
               </div>
               <div style="display: flex; justify-content: space-between; padding: 4px 6px; border-bottom: 1px solid #f1f5f9; color: #334155;">
-                <span>${isPurchase ? 'Paid Amount (चुकाया):' : 'Received Amount:'}</span>
+                <span>${isPurchase ? 'Paid Amount:' : 'Received Amount:'}</span>
                 <span>₹${Number(bill.paidAmount).toFixed(2)}</span>
               </div>
               <div style="display: flex; justify-content: space-between; padding: 4px 6px;">
-                <span>${isPurchase ? 'Balance Due (देना बाकी):' : 'Balance Due:'}</span>
+                <span>Balance Due:</span>
                 <span style="font-weight: 800; ${bill.dueAmount > 0 ? 'color: #e11d48;' : 'color: #0f172a;'}">₹${Number(bill.dueAmount).toFixed(2)}</span>
               </div>
             </div>
@@ -399,7 +402,7 @@ export function getUniversalBillBodyHtml(
             <div style="text-align: right; padding-top: 4px;">
               <div style="font-family: serif; font-style: italic; color: #475569; font-size: 12px;">Jyoti Gen Store</div>
               <div style="border-top: 1px solid #94a3b8; margin-top: 3px; padding-top: 2px; font-size: 9px; font-weight: 900; text-transform: uppercase;">
-                ${isPurchase ? 'Verified & Received By' : 'Authorized Signature'}
+                AUTHORIZED SIGNATURE
               </div>
               <div style="font-size: 9px; color: #64748b;">For ${shop.shopName || 'M/S JYOTI GENERAL STORE'}</div>
             </div>
@@ -408,7 +411,7 @@ export function getUniversalBillBodyHtml(
 
         <!-- Footer Strip -->
         <div style="border-top: 1px solid rgba(180, 138, 68, 0.3); margin-top: 10px; padding-top: 5px; display: flex; justify-content: space-between; font-size: 9px; color: #94a3b8;">
-          <span>${isPurchase ? 'Store Purchase Inward Register • DEN Kirana POS' : 'Invoice created using myBillBook'}</span>
+          <span>Invoice created using myBillBook</span>
           <span>GST Compliant • Sursand, Bihar</span>
         </div>
       </div>
@@ -425,7 +428,7 @@ export function getUniversalBillFullDocumentHtml(
 ): string {
   const bodyHtml = getUniversalBillBodyHtml(bill, shop);
   const cleanNumber = (bill.billNumber || 'bill').replace(/[^a-zA-Z0-9]/g, '_');
-  const docTitle = `${cleanNumber}_${bill.billType === 'PURCHASE' ? 'purchase_inward_bill' : 'sales_invoice'}`;
+  const docTitle = `${cleanNumber}_${bill.billType === 'PURCHASE' ? 'purchase_invoice' : 'sales_invoice'}`;
 
   return `
     <!DOCTYPE html>
@@ -562,7 +565,7 @@ export async function generateUniversalBillPdf(
     }
 
     const cleanNumber = (bill.billNumber || 'bill').replace(/[^a-zA-Z0-9]/g, '_');
-    const suffix = bill.billType === 'PURCHASE' ? 'purchase_inward_bill' : 'sales_invoice';
+    const suffix = bill.billType === 'PURCHASE' ? 'purchase_invoice' : 'sales_invoice';
     doc.save(`${cleanNumber}_${suffix}.pdf`);
   } catch (err) {
     console.error('PDF generation error:', err);
@@ -641,12 +644,12 @@ export function createWhatsAppUniversalBillMessage(
       .join('\n');
 
     let msg = `*नमस्ते ${firm} जी! 🙏*\n`;
-    msg += `*${shopName}* द्वारा आपकी माल खरीद आवक रसीद (Stock Inward Bill):\n\n`;
-    msg += `🧾 *पर्चा / बिल सं:* #${bill.billNumber}\n`;
+    msg += `*${shopName}* द्वारा आपकी माल खरीद रसीद (Purchase Bill):\n\n`;
+    msg += `🧾 *बिल संख्या:* #${bill.billNumber}\n`;
     msg += `📅 *तारीख:* ${formatDateTime(bill.createdAt, 'hi')}\n\n`;
     msg += `📦 *खरीदे गए सामान का विवरण:*\n${itemsText}\n\n`;
     msg += `--------------------------------\n`;
-    msg += `💰 *कुल खरीद लागत:* ${formatCurrency(bill.grandTotal)}\n`;
+    msg += `💰 *कुल खरीद राशि:* ${formatCurrency(bill.grandTotal)}\n`;
     msg += `✅ *जमा / चुकाई राशि:* ${formatCurrency(bill.paidAmount)}\n`;
 
     if (bill.dueAmount > 0) {
@@ -661,7 +664,7 @@ export function createWhatsAppUniversalBillMessage(
     if (shop.mobile) {
       msg += `📞 *दुकानदार संपर्क:* ${shop.mobile}\n`;
     }
-    msg += `🙏 *धन्यवाद! माल सुरक्षित प्राप्त हुआ।*`;
+    msg += `🙏 *धन्यवाद! माल प्राप्त हुआ।*`;
     return msg;
   }
 
