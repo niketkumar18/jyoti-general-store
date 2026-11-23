@@ -14,7 +14,7 @@ import {
   Trash2
 } from 'lucide-react';
 import { db } from '../../db';
-import type { Vendor, InventoryItem, UnitType } from '../../types';
+import type { Vendor, InventoryItem, UnitType, VendorLedgerEntry } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
 import { formatCurrency } from '../../utils/formatters';
@@ -39,7 +39,7 @@ interface VendorPurchaseModalProps {
   initialVendorId?: number | null;
   initialItemId?: number | null;
   onClose: () => void;
-  onPurchaseComplete?: () => void;
+  onPurchaseComplete?: (createdEntry?: VendorLedgerEntry) => void;
 }
 
 export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
@@ -467,7 +467,7 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
         .map(it => `${it.name} (${it.quantity} ${it.unit} @ ₹${it.costPrice})`)
         .join(', ');
 
-      await db.vendorLedger.add({
+      const newLedgerEntryData: Omit<VendorLedgerEntry, 'id'> = {
         vendorId: vendor.id!,
         vendorName: vendor.name,
         type: 'PURCHASE',
@@ -487,7 +487,13 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
         runningBalance: newBal,
         syncedToGoogle: false,
         createdAt: Date.now()
-      });
+      };
+
+      const createdLedgerId = await db.vendorLedger.add(newLedgerEntryData as any);
+      const createdEntry: VendorLedgerEntry = {
+        id: createdLedgerId as number,
+        ...newLedgerEntryData
+      };
 
       // 4. Instant 2-way sync to Google Sheets
       // Push updated stock to Google Sheet Inventory tab immediately!
@@ -505,7 +511,7 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
         confetti({ particleCount: 50, spread: 60, origin: { y: 0.6 } });
       } catch (err) {}
 
-      if (onPurchaseComplete) onPurchaseComplete();
+      if (onPurchaseComplete) onPurchaseComplete(createdEntry);
       onClose();
     } catch (err: any) {
       console.error('Failed to record stock purchase:', err);

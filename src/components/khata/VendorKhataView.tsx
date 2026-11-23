@@ -15,10 +15,11 @@ import {
   Wallet,
   ShoppingBag,
   Plus,
-  Trash2
+  Trash2,
+  Receipt
 } from 'lucide-react';
 import { db } from '../../db';
-import type { Vendor } from '../../types';
+import type { Vendor, VendorLedgerEntry } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
 import { deleteVendorFromGoogleSheets } from '../../utils/googleSheetsSync';
@@ -27,6 +28,7 @@ import { VendorPurchaseModal } from './VendorPurchaseModal';
 import { VendorPaymentModal } from './VendorPaymentModal';
 import { VendorLedgerModal } from './VendorLedgerModal';
 import { VendorFormModal } from './VendorFormModal';
+import { InvoiceViewModal } from '../bill/InvoiceViewModal';
 import { exportVendorKhataToCsv } from '../../utils/excelExport';
 
 export const VendorKhataView: React.FC = () => {
@@ -40,8 +42,10 @@ export const VendorKhataView: React.FC = () => {
 
   // Modals state
   const [selectedVendorForLedger, setSelectedVendorForLedger] = useState<Vendor | null>(null);
+  const [selectedVendorForBills, setSelectedVendorForBills] = useState<Vendor | null>(null);
   const [selectedVendorForPayment, setSelectedVendorForPayment] = useState<Vendor | null>(null);
   const [selectedVendorForPurchase, setSelectedVendorForPurchase] = useState<Vendor | null>(null);
+  const [createdPurchaseBill, setCreatedPurchaseBill] = useState<{ entry: VendorLedgerEntry; vendor: Vendor } | null>(null);
   const [vendorToEdit, setVendorToEdit] = useState<Vendor | null>(null);
   const [showVendorForm, setShowVendorForm] = useState(false);
   const [showGlobalPurchaseModal, setShowGlobalPurchaseModal] = useState(false);
@@ -403,10 +407,20 @@ export const VendorKhataView: React.FC = () => {
                             <span>भुगतान करें</span>
                           </button>
 
+                          {/* View Bills */}
+                          <button
+                            onClick={() => setSelectedVendorForBills(vendor)}
+                            className="py-1.5 px-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-lg flex items-center gap-1 transition-all cursor-pointer border border-indigo-200"
+                            title="सप्लायर खरीद बिल रसीदें देखें"
+                          >
+                            <Receipt className="w-3.5 h-3.5 text-indigo-600" />
+                            <span>बिल रसीद</span>
+                          </button>
+
                           {/* View Ledger */}
                           <button
                             onClick={() => setSelectedVendorForLedger(vendor)}
-                            className="py-1.5 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-lg flex items-center gap-1 transition-all"
+                            className="py-1.5 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-lg flex items-center gap-1 transition-all cursor-pointer"
                             title="खाता विवरण देखें"
                           >
                             <Eye className="w-3.5 h-3.5 text-slate-600" />
@@ -458,6 +472,14 @@ export const VendorKhataView: React.FC = () => {
           setShowGlobalPurchaseModal(false);
           setSelectedVendorForPurchase(null);
         }}
+        onPurchaseComplete={async (createdEntry) => {
+          if (createdEntry) {
+            const v = await db.vendors.get(createdEntry.vendorId);
+            if (v) {
+              setCreatedPurchaseBill({ entry: createdEntry, vendor: v });
+            }
+          }
+        }}
       />
 
       <VendorPaymentModal
@@ -469,7 +491,22 @@ export const VendorKhataView: React.FC = () => {
       <VendorLedgerModal
         isOpen={Boolean(selectedVendorForLedger)}
         vendor={selectedVendorForLedger}
+        initialTab="LEDGER"
         onClose={() => setSelectedVendorForLedger(null)}
+      />
+
+      <VendorLedgerModal
+        isOpen={Boolean(selectedVendorForBills)}
+        vendor={selectedVendorForBills}
+        initialTab="BILLS"
+        onClose={() => setSelectedVendorForBills(null)}
+      />
+
+      {/* Instant Generated Vendor Purchase Bill Modal */}
+      <InvoiceViewModal
+        isOpen={Boolean(createdPurchaseBill)}
+        vendorBill={createdPurchaseBill}
+        onClose={() => setCreatedPurchaseBill(null)}
       />
 
       <VendorFormModal

@@ -1,5 +1,17 @@
-import type { Invoice, Customer, ShopSettings, Vendor, VendorLedgerEntry } from '../types';
+import type { Invoice, Customer, ShopSettings, Vendor, VendorLedgerEntry, UniversalBill } from '../types';
 import { formatCurrency, formatDateTime } from './formatters';
+import { openWhatsAppUniversalBill, createWhatsAppUniversalBillMessage, vendorLedgerToUniversalBill } from './universalBill';
+
+export { openWhatsAppUniversalBill, createWhatsAppUniversalBillMessage };
+
+export function openWhatsAppVendorPurchaseBill(
+  entry: VendorLedgerEntry,
+  vendor: Vendor,
+  shop: ShopSettings
+) {
+  const universal = vendorLedgerToUniversalBill(entry, vendor, shop);
+  openWhatsAppUniversalBill(universal, shop);
+}
 
 export function createWhatsAppBillMessage(
   invoice: Invoice,

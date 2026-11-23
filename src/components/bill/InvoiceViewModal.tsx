@@ -1,16 +1,21 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { 
   Printer, 
   Share2, 
   Download, 
   X, 
   CheckCircle, 
+  PackageCheck,
   Store,
   Phone,
   Mail,
-  MapPin
+  MapPin,
+  Camera,
+  ExternalLink,
+  Building2,
+  FileText
 } from 'lucide-react';
-import type { Invoice } from '../../types';
+import type { Invoice, UniversalBill, Vendor, VendorLedgerEntry } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
 import { 
@@ -20,59 +25,101 @@ import {
   formatDateTime, 
   numberToWordsINR 
 } from '../../utils/formatters';
-import { openWhatsAppBill } from '../../utils/whatsapp';
-import { generateInvoicePdf, printInvoice } from '../../utils/pdfGenerator';
+import { 
+  invoiceToUniversalBill, 
+  vendorLedgerToUniversalBill, 
+  generateUniversalBillPdf, 
+  printUniversalBill,
+  openWhatsAppUniversalBill 
+} from '../../utils/universalBill';
 
-interface InvoiceViewModalProps {
+export interface InvoiceViewModalProps {
   isOpen: boolean;
-  invoice: Invoice | null;
+  invoice?: Invoice | null;
+  bill?: UniversalBill | null;
+  vendorBill?: {
+    entry: VendorLedgerEntry;
+    vendor: Vendor;
+  } | null;
   customerTotalBalance?: number;
   onClose: () => void;
-  onStartNewBill: () => void;
+  onStartNewBill?: () => void;
 }
 
 export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
   isOpen,
   invoice,
+  bill,
+  vendorBill,
   customerTotalBalance,
   onClose,
   onStartNewBill
 }) => {
   const { language, t } = useLanguage();
   const { settings } = useSettings();
+  const [showAttachedPhoto, setShowAttachedPhoto] = useState(false);
 
-  if (!isOpen || !invoice) return null;
+  // Compute active UniversalBill from whichever input was provided
+  const activeBill: UniversalBill | null = React.useMemo(() => {
+    if (bill) return bill;
+    if (vendorBill && vendorBill.entry && vendorBill.vendor) {
+      return vendorLedgerToUniversalBill(vendorBill.entry, vendorBill.vendor, settings);
+    }
+    if (invoice) {
+      return invoiceToUniversalBill(invoice, customerTotalBalance);
+    }
+    return null;
+  }, [bill, vendorBill, invoice, customerTotalBalance, settings]);
+
+  if (!isOpen || !activeBill) return null;
+
+  const isPurchase = activeBill.billType === 'PURCHASE';
 
   const handlePrint = () => {
-    printInvoice(invoice, settings, customerTotalBalance);
+    printUniversalBill(activeBill, settings);
   };
 
   const handleDownloadPdf = () => {
-    generateInvoicePdf(invoice, settings, customerTotalBalance);
+    generateUniversalBillPdf(activeBill, settings);
   };
 
   const handleWhatsApp = () => {
-    openWhatsAppBill(invoice, settings, customerTotalBalance);
+    openWhatsAppUniversalBill(activeBill, settings);
   };
 
-  const totalQty = invoice.items.reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
-  const dueDateTimestamp = invoice.createdAt + 7 * 24 * 60 * 60 * 1000;
+  const totalQty = activeBill.items.reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
+  const formattedQty = Number(totalQty).toFixed(totalQty % 1 === 0 ? 0 : 2);
+  const dueDateTimestamp = activeBill.dueDate || (activeBill.createdAt + 7 * 24 * 60 * 60 * 1000);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in print-invoice-modal-overlay print:p-0 print:bg-white print:static print:overflow-visible">
       <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-3xl w-full overflow-hidden flex flex-col max-h-[95dvh] print-invoice-modal-content print:max-h-none print:shadow-none print:border-none print:w-full print:rounded-none">
+        
         {/* Modal Top Header */}
         <div className="bg-slate-900 text-white p-3.5 sm:p-4 flex items-center justify-between shrink-0 print:hidden">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center border border-emerald-500/30">
-              <CheckCircle className="w-5 h-5" />
+            <div className={`w-8 h-8 rounded-xl flex items-center justify-center border ${
+              isPurchase 
+                ? 'bg-indigo-500/20 text-indigo-400 border-indigo-500/30' 
+                : 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+            }`}>
+              {isPurchase ? <PackageCheck className="w-5 h-5" /> : <CheckCircle className="w-5 h-5" />}
             </div>
             <div>
-              <h3 className="font-black text-sm sm:text-base tracking-tight">
-                {language === 'hi' ? 'बिल तैयार है! (Bill of Supply)' : 'Invoice Generated!'}
+              <h3 className="font-black text-sm sm:text-base tracking-tight flex items-center gap-2">
+                <span>
+                  {isPurchase
+                    ? '📦 सप्लायर माल खरीद रसीद (Stock Inward Bill)'
+                    : language === 'hi' ? 'बिल तैयार है! (Bill of Supply)' : 'Invoice Generated!'}
+                </span>
+                {isPurchase && (
+                  <span className="text-[10px] bg-indigo-900/80 text-indigo-200 px-2 py-0.5 rounded-full border border-indigo-700/50">
+                    आवक वाउचर
+                  </span>
+                )}
               </h3>
               <p className="text-slate-400 text-xs">
-                #{invoice.invoiceNumber} • {formatDateTime(invoice.createdAt, language)}
+                #{activeBill.billNumber} • {formatDateTime(activeBill.createdAt, language)}
               </p>
             </div>
           </div>
@@ -85,7 +132,7 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
           </button>
         </div>
 
-        {/* Printable Bill Area - myBillBook / Vyapar Official Template */}
+        {/* Printable Bill Area - Unified myBillBook / Vyapar Official Template */}
         <div className="p-3 sm:p-6 bg-slate-200/70 overflow-y-auto flex-1 min-h-0 flex justify-center print-invoice-scroll-area print:p-0 print:bg-white print:overflow-visible print:block print:h-auto print:max-h-none">
           <div 
             id="den-printable-receipt" 
@@ -95,7 +142,7 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
             {/* Inner Double Gold Frame Border Accent */}
             <div className="border border-[#b48a44]/50 p-3 sm:p-5 space-y-4">
               
-              {/* Top Header: Shop Avatar + Shop Meta + BILL OF SUPPLY badge */}
+              {/* Top Header: Shop Avatar + Shop Meta + Badge */}
               <div className="flex flex-col sm:flex-row items-center sm:items-start justify-between gap-3 pb-3 border-b border-[#b48a44]/40">
                 {/* Store Avatar / Photo */}
                 <div className="w-16 h-16 sm:w-20 sm:h-20 shrink-0 border border-[#b48a44] p-1 rounded bg-amber-50/30 flex items-center justify-center overflow-hidden">
@@ -131,71 +178,138 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
                   </div>
                 </div>
 
-                {/* Right Badge: BILL OF SUPPLY */}
+                {/* Right Badge */}
                 <div className="text-center sm:text-right shrink-0">
                   <div className="text-sm sm:text-lg font-black text-slate-950 uppercase tracking-wider">
-                    BILL OF SUPPLY
+                    {isPurchase ? 'PURCHASE INWARD VOUCHER' : 'BILL OF SUPPLY'}
+                  </div>
+                  <div className="text-[10px] font-extrabold text-[#996d2e] uppercase mt-0.5">
+                    {isPurchase ? 'माल खरीद रसीद (आवक पर्चा)' : 'विक्रय बीजक'}
                   </div>
                   <div className="mt-1 inline-block border border-[#b48a44] bg-[#fdfbf6] px-2 py-0.5 text-[9px] font-black text-slate-700 uppercase rounded tracking-wider shadow-xs">
-                    ORIGINAL FOR RECIPIENT
+                    {isPurchase ? 'OFFICIAL STORE COPY' : 'ORIGINAL FOR RECIPIENT'}
                   </div>
                 </div>
               </div>
 
-              {/* Invoice Meta 3-Column Strip */}
+              {/* Meta 3-Column Strip */}
               <div className="grid grid-cols-3 divide-x divide-[#b48a44]/40 border-y border-[#b48a44]/40 py-2 bg-[#fdfbf7] text-center text-[11px]">
                 <div className="px-1">
-                  <span className="text-slate-500 block text-[9px] uppercase font-bold">Invoice No.</span>
-                  <span className="font-black text-slate-900">{invoice.invoiceNumber}</span>
+                  <span className="text-slate-500 block text-[9px] uppercase font-bold">
+                    {isPurchase ? 'Challan / Bill No.' : 'Invoice No.'}
+                  </span>
+                  <span className="font-black text-slate-900">#{activeBill.billNumber}</span>
                 </div>
                 <div className="px-1">
-                  <span className="text-slate-500 block text-[9px] uppercase font-bold">Invoice Date</span>
-                  <span className="font-extrabold text-slate-900">{formatDateDMY(invoice.createdAt)}</span>
+                  <span className="text-slate-500 block text-[9px] uppercase font-bold">
+                    {isPurchase ? 'Purchase Date' : 'Invoice Date'}
+                  </span>
+                  <span className="font-extrabold text-slate-900">{formatDateDMY(activeBill.createdAt)}</span>
                 </div>
                 <div className="px-1">
-                  <span className="text-slate-500 block text-[9px] uppercase font-bold">Due Date</span>
-                  <span className="font-extrabold text-slate-900">{formatDateDMY(dueDateTimestamp)}</span>
+                  <span className="text-slate-500 block text-[9px] uppercase font-bold">
+                    {isPurchase ? 'Payment Status' : 'Due Date'}
+                  </span>
+                  <span className={`font-extrabold ${
+                    isPurchase
+                      ? activeBill.dueAmount > 0 ? 'text-rose-600' : 'text-emerald-700'
+                      : 'text-slate-900'
+                  }`}>
+                    {isPurchase 
+                      ? (activeBill.dueAmount > 0 ? 'उधार बाकी (Credit Due)' : 'पूर्ण चुकता (Paid)')
+                      : formatDateDMY(dueDateTimestamp)}
+                  </span>
                 </div>
               </div>
 
-              {/* Bill To & Ship To 2-Column Box */}
+              {/* 2-Column Party Details Box */}
               <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#b48a44]/40 border border-[#b48a44]/40 rounded-sm bg-[#fffdfa] text-xs">
-                {/* Bill To */}
-                <div className="p-2.5 space-y-1">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
-                    Bill To:
-                  </span>
-                  <div className="font-black text-sm text-slate-950">
-                    {invoice.customerName || 'मनीष झा'}
-                  </div>
-                  {invoice.customerMobile && (
-                    <div className="text-slate-600 text-[11px]">
-                      📞 {invoice.customerMobile}
+                {isPurchase ? (
+                  <>
+                    {/* Left: Supplier / Vendor */}
+                    <div className="p-2.5 space-y-1">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
+                        Supplier / Mahajan (माल सप्लायर):
+                      </span>
+                      <div className="font-black text-sm text-slate-950">
+                        {activeBill.partyFirm || activeBill.partyName}
+                      </div>
+                      {activeBill.partyFirm && activeBill.partyName && activeBill.partyFirm !== activeBill.partyName && (
+                        <div className="text-slate-600 text-[11px]">
+                          संपर्क व्यक्ति: {activeBill.partyName}
+                        </div>
+                      )}
+                      {activeBill.partyMobile && (
+                        <div className="text-slate-600 text-[11px]">
+                          📞 {activeBill.partyMobile}
+                        </div>
+                      )}
+                      {activeBill.partyAddress && (
+                        <div className="text-slate-600 text-[11px]">
+                          📍 {activeBill.partyAddress}
+                        </div>
+                      )}
                     </div>
-                  )}
-                  <div className="text-[11px] text-slate-600">
-                    <span className="text-slate-500">Place of Supply: </span>
-                    <span className="font-bold text-slate-900">{settings.placeOfSupply || 'Bihar'}</span>
-                  </div>
-                </div>
 
-                {/* Ship To */}
-                <div className="p-2.5 space-y-1">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
-                    Ship To:
-                  </span>
-                  <div className="font-black text-sm text-slate-950">
-                    {invoice.customerName || 'मनीष झा'}
-                  </div>
-                  {invoice.customerMobile && (
-                    <div className="text-slate-600 text-[11px]">
-                      📞 {invoice.customerMobile}
+                    {/* Right: Inward Destination Store */}
+                    <div className="p-2.5 space-y-1">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
+                        Inward Destination (माल आवक दुकान):
+                      </span>
+                      <div className="font-black text-sm text-slate-950">
+                        {settings.shopName || 'M/S JYOTI GENERAL STORE'}
+                      </div>
+                      <div className="text-slate-600 text-[11px]">
+                        GSTIN: <span className="font-bold text-slate-900">{settings.gstin || '10AOGPC3358B2ZR'}</span>
+                      </div>
+                      <div className="text-slate-600 text-[11px]">
+                        📞 {settings.mobile || '9931300369'}
+                      </div>
+                      <div className="text-slate-500 text-[11px]">
+                        📍 {settings.address || 'मेघपुर दीप मार्केट, Bihar'}
+                      </div>
                     </div>
-                  )}
-                  <div className="text-[11px] text-slate-500">
-                    Bihar, India
-                  </div>
-                </div>
+                  </>
+                ) : (
+                  <>
+                    {/* Bill To */}
+                    <div className="p-2.5 space-y-1">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
+                        Bill To:
+                      </span>
+                      <div className="font-black text-sm text-slate-950">
+                        {activeBill.partyName || 'ग्राहक'}
+                      </div>
+                      {activeBill.partyMobile && (
+                        <div className="text-slate-600 text-[11px]">
+                          📞 {activeBill.partyMobile}
+                        </div>
+                      )}
+                      <div className="text-[11px] text-slate-600">
+                        <span className="text-slate-500">Place of Supply: </span>
+                        <span className="font-bold text-slate-900">{activeBill.placeOfSupply || settings.placeOfSupply || 'Bihar'}</span>
+                      </div>
+                    </div>
+
+                    {/* Ship To */}
+                    <div className="p-2.5 space-y-1">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
+                        Ship To:
+                      </span>
+                      <div className="font-black text-sm text-slate-950">
+                        {activeBill.partyName || 'ग्राहक'}
+                      </div>
+                      {activeBill.partyMobile && (
+                        <div className="text-slate-600 text-[11px]">
+                          📞 {activeBill.partyMobile}
+                        </div>
+                      )}
+                      <div className="text-[11px] text-slate-500">
+                        Bihar, India
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
 
               {/* Items Table with Full Borders */}
@@ -203,22 +317,28 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
                 <table className="w-full text-left border-collapse border border-[#b48a44]/60 text-xs">
                   <thead className="bg-[#f9f5ec] text-slate-800 font-black uppercase text-[10px] print:table-header-group">
                     <tr className="border-b border-[#b48a44]/60">
-                      <th className="p-2 border-r border-[#b48a44]/40 w-10 text-center">No</th>
-                      <th className="p-2 border-r border-[#b48a44]/40">Items</th>
-                      <th className="p-2 border-r border-[#b48a44]/40 text-center w-24">Qty.</th>
-                      <th className="p-2 border-r border-[#b48a44]/40 text-right w-24">Rate</th>
-                      <th className="p-2 text-right w-28">Total</th>
+                      <th className="p-2 border-r border-[#b48a44]/40 w-10 text-center">क्र.</th>
+                      <th className="p-2 border-r border-[#b48a44]/40">
+                        {isPurchase ? 'खरीदा गया सामान (Purchased Items)' : 'Items'}
+                      </th>
+                      <th className="p-2 border-r border-[#b48a44]/40 text-center w-24">मात्रा (Qty.)</th>
+                      <th className="p-2 border-r border-[#b48a44]/40 text-right w-24">
+                        {isPurchase ? 'खरीद दर (Cost Rate)' : 'Rate'}
+                      </th>
+                      <th className="p-2 text-right w-28">
+                        {isPurchase ? 'कुल लागत (Total)' : 'Total'}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {invoice.items.map((item, idx) => (
+                    {activeBill.items.map((item, idx) => (
                       <tr key={idx} className="hover:bg-slate-50/50 print:break-inside-avoid">
                         <td className="p-2 border-r border-slate-200 text-center text-slate-500 font-semibold">
                           {idx + 1}
                         </td>
                         <td className="p-2 border-r border-slate-200 font-bold text-slate-900">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span>{item.nameHi || item.nameEn}</span>
+                            <span>{item.name}</span>
                             {item.isComplementary && (
                               <span className="text-[9px] font-black text-purple-800 bg-purple-100 px-1.5 py-0.2 rounded border border-purple-300">
                                 🎁 मुफ्त (Free)
@@ -227,7 +347,7 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
                           </div>
                           {!item.isComplementary && item.discountPercentage ? (
                             <span className="text-[9px] text-amber-800 font-semibold block">
-                              ({item.discountPercentage}% छूट @ ₹{item.unitPrice})
+                              ({item.discountPercentage}% छूट @ ₹{item.rate})
                             </span>
                           ) : null}
                         </td>
@@ -235,7 +355,7 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
                           {item.quantity} {item.unit}
                         </td>
                         <td className="p-2 border-r border-slate-200 text-right text-slate-700 font-medium">
-                          {item.isComplementary ? '₹0.00' : formatCurrencyPrecise(item.unitPrice)}
+                          {item.isComplementary ? '₹0.00' : formatCurrencyPrecise(item.rate)}
                         </td>
                         <td className="p-2 text-right font-black text-slate-900">
                           {item.isComplementary ? '₹0.00' : formatCurrencyPrecise(item.total)}
@@ -246,43 +366,72 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
                     {/* Subtotal Row */}
                     <tr className="bg-[#faf6ee] font-black border-t-2 border-[#b48a44]/60 text-slate-900 print:break-inside-avoid">
                       <td colSpan={2} className="p-2 border-r border-slate-300 text-right uppercase text-[10px] tracking-wider">
-                        SUBTOTAL
+                        {isPurchase ? 'कुल योग (TOTAL)' : 'SUBTOTAL'}
                       </td>
                       <td className="p-2 border-r border-slate-300 text-center">
-                        {Number(totalQty).toFixed(totalQty % 1 === 0 ? 0 : 2)}
+                        {formattedQty}
                       </td>
                       <td className="p-2 border-r border-slate-300"></td>
                       <td className="p-2 text-right font-black">
-                        {formatCurrencyPrecise(invoice.subtotal)}
+                        {formatCurrencyPrecise(activeBill.subtotal)}
                       </td>
                     </tr>
                   </tbody>
                 </table>
               </div>
 
-              {/* Bottom Section: Terms (Left) + Totals, In Words, Signature (Right) */}
+              {/* Bottom Section: Terms/Balances (Left) + Totals, In Words, Signature (Right) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 print-avoid-break print:break-inside-avoid">
                 {/* Left: Terms and Conditions */}
                 <div className="space-y-3">
                   <div>
                     <span className="text-[10px] font-black uppercase tracking-wider text-slate-700 block mb-1">
-                      Terms and Conditions:
+                      {isPurchase ? 'स्टॉक प्राप्ति व नियम (Inward Terms):' : 'Terms and Conditions:'}
                     </span>
                     <ol className="list-decimal list-inside space-y-1 text-[10px] text-slate-600 font-medium leading-relaxed">
-                      <li>Goods once sold will not be taken back or exchanged.</li>
-                      <li>All disputes are subject to Sursand jurisdiction only.</li>
+                      {isPurchase ? (
+                        <>
+                          <li>All purchased goods received in good condition and stock updated in inventory.</li>
+                          <li>Verified and approved for payment as per store ledger records.</li>
+                        </>
+                      ) : (
+                        <>
+                          <li>Goods once sold will not be taken back or exchanged.</li>
+                          <li>All disputes are subject to Sursand jurisdiction only.</li>
+                        </>
+                      )}
                     </ol>
                   </div>
 
-                  {typeof customerTotalBalance === 'number' && customerTotalBalance > 0 && (
-                    <div className="p-2 bg-amber-50 border border-amber-200 rounded text-[11px] text-amber-900 font-bold">
-                      📌 ग्राहक खाते में कुल शेष बकाया: {formatCurrencyPrecise(customerTotalBalance)}
+                  {typeof activeBill.partyRunningBalance === 'number' && activeBill.partyRunningBalance > 0 && (
+                    <div className={`p-2 rounded text-[11px] font-bold border ${
+                      isPurchase 
+                        ? 'bg-slate-100 border-slate-300 text-slate-800' 
+                        : 'bg-amber-50 border-amber-200 text-amber-900'
+                    }`}>
+                      📌 {isPurchase ? 'सप्लायर खाते में कुल बकाया देनदारी (Owed Debt):' : 'ग्राहक खाते में कुल शेष बकाया:'}{' '}
+                      {formatCurrencyPrecise(activeBill.partyRunningBalance)}
                     </div>
                   )}
 
-                  {invoice.dueAmount > 0 && (
+                  {activeBill.dueAmount > 0 && (
                     <div className="p-2 bg-rose-50 border border-rose-200 rounded text-[11px] text-rose-800 font-black">
-                      ⚠️ इस बिल पर बाज़ार उधारी बाकी: {formatCurrencyPrecise(invoice.dueAmount)}
+                      ⚠️ {isPurchase ? 'इस खरीद पर बाकी देनदारी (Unpaid):' : 'इस बिल पर बाज़ार उधारी बाकी:'}{' '}
+                      {formatCurrencyPrecise(activeBill.dueAmount)}
+                    </div>
+                  )}
+
+                  {/* Attached Bill Image Thumbnail if available */}
+                  {activeBill.billImageUrl && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowAttachedPhoto(true)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-purple-50 hover:bg-purple-100 text-purple-900 border border-purple-200 rounded-lg text-xs font-bold transition-all cursor-pointer"
+                      >
+                        <Camera className="w-3.5 h-3.5 text-purple-700" />
+                        <span>📸 संलग्न मूल सप्लायर पर्चा देखें</span>
+                      </button>
                     </div>
                   )}
                 </div>
@@ -291,24 +440,24 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
                 <div className="space-y-3">
                   {/* Totals Table */}
                   <div className="border border-slate-300 rounded-sm divide-y divide-slate-200 bg-[#fefdfb] text-xs">
-                    {invoice.discount > 0 && (
+                    {activeBill.discount > 0 && (
                       <div className="flex justify-between p-1.5 text-emerald-700 font-bold">
                         <span>कुल छूट (Discount):</span>
-                        <span>-{formatCurrencyPrecise(invoice.discount)}</span>
+                        <span>-{formatCurrencyPrecise(activeBill.discount)}</span>
                       </div>
                     )}
                     <div className="flex justify-between p-2 bg-[#f8f3e6] font-black text-sm text-slate-950 border-y-2 border-[#b48a44]">
-                      <span>Total Amount:</span>
-                      <span>{formatCurrencyPrecise(invoice.grandTotal)}</span>
+                      <span>{isPurchase ? 'Total Purchase Cost:' : 'Total Amount:'}</span>
+                      <span>{formatCurrencyPrecise(activeBill.grandTotal)}</span>
                     </div>
                     <div className="flex justify-between p-1.5 text-slate-700 font-semibold">
-                      <span>Received Amount:</span>
-                      <span>{formatCurrencyPrecise(invoice.paidAmount)}</span>
+                      <span>{isPurchase ? 'Paid Amount (चुकाया):' : 'Received Amount:'}</span>
+                      <span>{formatCurrencyPrecise(activeBill.paidAmount)}</span>
                     </div>
                     <div className="flex justify-between p-1.5 text-slate-700 font-semibold">
-                      <span>Balance Due:</span>
-                      <span className={invoice.dueAmount > 0 ? 'text-rose-600 font-black' : 'text-slate-900'}>
-                        {formatCurrencyPrecise(invoice.dueAmount)}
+                      <span>{isPurchase ? 'Balance Due (देना बाकी):' : 'Balance Due:'}</span>
+                      <span className={activeBill.dueAmount > 0 ? 'text-rose-600 font-black' : 'text-slate-900'}>
+                        {formatCurrencyPrecise(activeBill.dueAmount)}
                       </span>
                     </div>
                   </div>
@@ -317,7 +466,7 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
                   <div className="text-[11px] leading-snug">
                     <span className="text-slate-500 font-medium">Total Amount (in words): </span>
                     <span className="font-extrabold text-slate-900">
-                      {numberToWordsINR(invoice.grandTotal)}
+                      {numberToWordsINR(activeBill.grandTotal)}
                     </span>
                   </div>
 
@@ -328,7 +477,7 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
                         Jyoti Gen Store
                       </div>
                       <div className="border-t border-slate-400 mt-1 pt-1 text-[10px] font-black uppercase text-slate-900 tracking-wider">
-                        Authorized Signature
+                        {isPurchase ? 'Verified & Received By' : 'Authorized Signature'}
                       </div>
                       <div className="text-[9px] text-slate-500 font-semibold">
                         For {settings.shopName || 'M/S JYOTI GENERAL STORE'}
@@ -340,7 +489,7 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
 
               {/* Footer Note */}
               <div className="border-t border-[#b48a44]/30 pt-2 flex items-center justify-between text-[9px] text-slate-400">
-                <span>Invoice created using myBillBook</span>
+                <span>{isPurchase ? 'Store Purchase Inward Register • DEN Kirana POS' : 'Invoice created using myBillBook'}</span>
                 <span>GST Compliant • Sursand, Bihar</span>
               </div>
             </div>
@@ -355,7 +504,11 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
             className="w-full py-3 bg-[#25D366] hover:bg-[#20bd5a] active:scale-98 text-white font-extrabold text-sm rounded-xl shadow-md flex items-center justify-center gap-2 transition-all cursor-pointer"
           >
             <Share2 className="w-4 h-4" />
-            <span>{t('save_and_whatsapp')} (1-Click)</span>
+            <span>
+              {isPurchase 
+                ? 'सप्लायर को WhatsApp पर रसीद भेजें (1-Click)' 
+                : `${t('save_and_whatsapp')} (1-Click)`}
+            </span>
           </button>
 
           {/* Download PDF & Print Grid */}
@@ -377,15 +530,63 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
             </button>
           </div>
 
-          {/* Start New Bill */}
-          <button
-            onClick={onStartNewBill}
-            className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm rounded-xl shadow-sm transition-all cursor-pointer"
-          >
-            + नया बिल बनाएं (Next Customer)
-          </button>
+          {/* Action Button: Start New Bill or Done */}
+          {isPurchase ? (
+            <button
+              onClick={onClose}
+              className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs sm:text-sm rounded-xl shadow-sm transition-all cursor-pointer"
+            >
+              ✓ खरीद विवरण पूर्ण (Close)
+            </button>
+          ) : (
+            <button
+              onClick={onStartNewBill || onClose}
+              className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm rounded-xl shadow-sm transition-all cursor-pointer"
+            >
+              + नया बिल बनाएं (Next Customer)
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Attached Bill Photo Preview Modal */}
+      {showAttachedPhoto && activeBill.billImageUrl && (
+        <div className="fixed inset-0 z-60 flex items-center justify-center p-3 sm:p-5 bg-black/90 backdrop-blur-sm animate-in fade-in">
+          <div className="relative max-w-3xl w-full max-h-[90vh] bg-slate-900 rounded-3xl overflow-hidden shadow-2xl flex flex-col">
+            <div className="p-4 bg-slate-800 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Camera className="w-5 h-5 text-purple-400" />
+                <h3 className="font-black text-sm sm:text-base">सप्लायर मूल बिल / पर्चा फोटो</h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <a
+                  href={activeBill.billImageUrl}
+                  download={`Vendor_Bill_${activeBill.billNumber}.jpg`}
+                  className="py-1 px-3 bg-slate-700 hover:bg-slate-600 text-white rounded-lg text-xs font-bold flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>डाउनलोड</span>
+                </a>
+                <button
+                  onClick={() => setShowAttachedPhoto(false)}
+                  className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto p-4 flex items-center justify-center bg-black/50">
+              <img
+                src={activeBill.billImageUrl}
+                alt="Supplier Bill"
+                className="max-w-full max-h-[75vh] object-contain rounded-xl shadow-lg"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+
+export const UniversalBillModal = InvoiceViewModal;

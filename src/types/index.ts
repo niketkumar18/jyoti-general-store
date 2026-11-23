@@ -112,6 +112,45 @@ export interface Invoice {
   createdAt: number;
 }
 
+export type BillType = 'SALE' | 'PURCHASE';
+
+export interface UniversalBillItem {
+  id?: number | string;
+  itemId?: number;
+  name: string;
+  quantity: number;
+  unit: string;
+  rate: number;
+  costPrice?: number;
+  discountPercentage?: number;
+  isComplementary?: boolean;
+  total: number;
+}
+
+export interface UniversalBill {
+  id?: number | string;
+  billType: BillType;            // SALE = Customer Invoice, PURCHASE = Vendor Inward Bill
+  billNumber: string;            // e.g. DEN-1042 or PUR-1002 / Bill #
+  createdAt: number;             // Timestamp ms
+  dueDate?: number;
+  partyType: 'CUSTOMER' | 'VENDOR';
+  partyName: string;             // Customer Name or Vendor Name
+  partyFirm?: string;            // Vendor Firm Name (e.g. "श्री राम ट्रेडर्स")
+  partyMobile?: string;          // Mobile number
+  partyAddress?: string;         // Address
+  placeOfSupply?: string;
+  items: UniversalBillItem[];
+  subtotal: number;
+  discount: number;
+  grandTotal: number;
+  paidAmount: number;
+  dueAmount: number;
+  paymentMethod?: string;        // CASH, UPI, BANK, etc.
+  notes?: string;
+  partyRunningBalance?: number;  // Current balance owed / receivable
+  billImageUrl?: string;         // Uploaded bill photo/scan if any
+}
+
 export type LedgerEntryType = 'DEBIT' | 'CREDIT'; // DEBIT = सामान लिया (उधार), CREDIT = रुपये जमा किये (जमा)
 
 export interface LedgerEntry {

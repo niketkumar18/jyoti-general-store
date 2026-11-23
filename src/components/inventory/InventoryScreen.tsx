@@ -15,7 +15,7 @@ import {
   PackagePlus
 } from 'lucide-react';
 import { db } from '../../db';
-import type { InventoryItem } from '../../types';
+import type { InventoryItem, Vendor, VendorLedgerEntry } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { formatCurrency, formatUnit } from '../../utils/formatters';
 import { useCategories } from '../../utils/categories';
@@ -25,6 +25,7 @@ import { ItemFormModal } from './ItemFormModal';
 import { QuickStockAdjustModal } from './QuickStockAdjustModal';
 import { CategoryManageModal } from './CategoryManageModal';
 import { VendorPurchaseModal } from '../khata/VendorPurchaseModal';
+import { InvoiceViewModal } from '../bill/InvoiceViewModal';
 
 export const InventoryScreen: React.FC = () => {
   const { language, t } = useLanguage();
@@ -45,6 +46,7 @@ export const InventoryScreen: React.FC = () => {
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
   const [isVendorPurchaseOpen, setIsVendorPurchaseOpen] = useState(false);
   const [selectedPurchaseItemId, setSelectedPurchaseItemId] = useState<number | null>(null);
+  const [createdPurchaseBill, setCreatedPurchaseBill] = useState<{ entry: VendorLedgerEntry; vendor: Vendor } | null>(null);
 
   // Filter items
   const filteredItems = items.filter((item) => {
@@ -382,6 +384,21 @@ export const InventoryScreen: React.FC = () => {
           setIsVendorPurchaseOpen(false);
           setSelectedPurchaseItemId(null);
         }}
+        onPurchaseComplete={async (createdEntry) => {
+          if (createdEntry) {
+            const v = await db.vendors.get(createdEntry.vendorId);
+            if (v) {
+              setCreatedPurchaseBill({ entry: createdEntry, vendor: v });
+            }
+          }
+        }}
+      />
+
+      {/* Generated Purchase Bill Receipt Modal */}
+      <InvoiceViewModal
+        isOpen={Boolean(createdPurchaseBill)}
+        vendorBill={createdPurchaseBill}
+        onClose={() => setCreatedPurchaseBill(null)}
       />
 
       {/* Mobile Floating Action Button (+ नया सामान) - Always visible when scrolling on mobile */}
