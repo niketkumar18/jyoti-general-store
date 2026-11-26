@@ -13,7 +13,9 @@ import {
   Camera,
   ExternalLink,
   Building2,
-  FileText
+  FileText,
+  Edit,
+  Trash2
 } from 'lucide-react';
 import type { Invoice, UniversalBill, Vendor, VendorLedgerEntry } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
@@ -44,6 +46,8 @@ export interface InvoiceViewModalProps {
   customerTotalBalance?: number;
   onClose: () => void;
   onStartNewBill?: () => void;
+  onEdit?: () => void;
+  onDelete?: () => void;
 }
 
 export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
@@ -53,7 +57,9 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
   vendorBill,
   customerTotalBalance,
   onClose,
-  onStartNewBill
+  onStartNewBill,
+  onEdit,
+  onDelete
 }) => {
   const { language, t } = useLanguage();
   const { settings } = useSettings();
@@ -121,13 +127,39 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="text-slate-400 hover:text-white p-1.5 rounded-xl hover:bg-slate-800 transition-all cursor-pointer"
-            title="बंद करें"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {onEdit && (
+              <button
+                onClick={onEdit}
+                className="py-1.5 px-3 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
+                title="बिल में छूटे हुए सामान जोड़ें या बदलें"
+              >
+                <Edit className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">सुधारें (Edit)</span>
+                <span className="sm:hidden">Edit</span>
+              </button>
+            )}
+
+            {onDelete && (
+              <button
+                onClick={onDelete}
+                className="py-1.5 px-3 bg-rose-600 hover:bg-rose-700 active:scale-95 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
+                title="बिल हटाएं"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">हटाएं (Delete)</span>
+                <span className="sm:hidden">Delete</span>
+              </button>
+            )}
+
+            <button
+              onClick={onClose}
+              className="text-slate-400 hover:text-white p-1.5 rounded-xl hover:bg-slate-800 transition-all cursor-pointer"
+              title="बंद करें"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Printable Bill Area - EXACT myBillBook Template Matching User's PDF */}
@@ -514,6 +546,30 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
               <span>प्रिंट (Print)</span>
             </button>
           </div>
+
+          {/* Optional Edit & Delete Actions Toolbar */}
+          {(onEdit || onDelete) && (
+            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-200">
+              {onEdit && (
+                <button
+                  onClick={onEdit}
+                  className="py-2.5 px-3 bg-amber-50 hover:bg-amber-100 active:scale-95 text-amber-900 border border-amber-300 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <Edit className="w-4 h-4 text-amber-600" />
+                  <span>✏️ बिल सुधारें (Edit Bill)</span>
+                </button>
+              )}
+              {onDelete && (
+                <button
+                  onClick={onDelete}
+                  className="py-2.5 px-3 bg-rose-50 hover:bg-rose-100 active:scale-95 text-rose-900 border border-rose-300 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4 text-rose-600" />
+                  <span>🗑️ बिल हटाएं (Delete)</span>
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Action Button: Start New Bill or Done */}
           {isPurchase ? (

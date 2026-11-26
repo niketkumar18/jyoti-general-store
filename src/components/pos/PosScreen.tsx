@@ -9,12 +9,16 @@ import { PaymentModal } from './PaymentModal';
 import { CreditRiskModal } from '../common/CreditRiskModal';
 import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
 import { InvoiceViewModal } from '../bill/InvoiceViewModal';
+import { CustomerBillEditModal } from '../bill/CustomerBillEditModal';
 import { ItemFormModal } from '../inventory/ItemFormModal';
 import { playBeepSound } from '../../utils/audio';
 import { calculateItemPricing } from '../../utils/pricing';
 import { formatCurrency } from '../../utils/formatters';
+import { useSettings } from '../../context/SettingsContext';
+import { deleteCustomerInvoice } from '../../utils/billManager';
 
 export const PosScreen: React.FC = () => {
+  const { settings } = useSettings();
   const items = useLiveQuery(() => db.items.toArray()) || [];
   const customers = useLiveQuery(() => db.customers.toArray()) || [];
 
@@ -29,6 +33,7 @@ export const PosScreen: React.FC = () => {
   const [showBarcodeScanner, setShowBarcodeScanner] = useState(false);
   const [showQuickAddItem, setShowQuickAddItem] = useState(false);
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
+  const [showEditInvoiceModal, setShowEditInvoiceModal] = useState(false);
   const [createdInvoice, setCreatedInvoice] = useState<Invoice | null>(null);
   const [updatedCustomerBalance, setUpdatedCustomerBalance] = useState<number | undefined>(undefined);
 
@@ -431,6 +436,38 @@ export const PosScreen: React.FC = () => {
           setCart([]);
           setDiscount(0);
           setSelectedCustomer(null);
+        }}
+        onEdit={() => {
+          if (createdInvoice) {
+            setShowInvoiceModal(false);
+            setShowEditInvoiceModal(true);
+          }
+        }}
+        onDelete={async () => {
+          if (!createdInvoice || !createdInvoice.id) return;
+          const confirmMsg = `क्या आप वाकई बिल #${createdInvoice.invoiceNumber} (कुल: ₹${createdInvoice.grandTotal}) को हटाना चाहते हैं?\n\n• बिके हुए सभी सामान की मात्रा इन्वेंटरी (Stock) में वापस जुड़ जाएगी।`;
+          if (!window.confirm(confirmMsg)) return;
+
+          try {
+            await deleteCustomerInvoice(createdInvoice.id, settings);
+            setShowInvoiceModal(false);
+            setCreatedInvoice(null);
+          } catch (err: any) {
+            console.error('Failed to delete invoice:', err);
+            alert('बिल हटाने में त्रुटि: ' + (err?.message || 'अज्ञात समस्या'));
+          }
+        }}
+      />
+
+      {/* Customer Bill Edit Modal */}
+      <CustomerBillEditModal
+        isOpen={showEditInvoiceModal}
+        invoice={createdInvoice}
+        onClose={() => setShowEditInvoiceModal(false)}
+        onSaved={(updated) => {
+          setCreatedInvoice(updated);
+          setShowEditInvoiceModal(false);
+          setShowInvoiceModal(true);
         }}
       />
     </div>

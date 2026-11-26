@@ -30,6 +30,7 @@ import { VendorLedgerModal } from './VendorLedgerModal';
 import { VendorFormModal } from './VendorFormModal';
 import { InvoiceViewModal } from '../bill/InvoiceViewModal';
 import { exportVendorKhataToCsv } from '../../utils/excelExport';
+import { deleteSupplierBill } from '../../utils/billManager';
 
 export const VendorKhataView: React.FC = () => {
   const { language, t } = useLanguage();
@@ -49,6 +50,7 @@ export const VendorKhataView: React.FC = () => {
   const [vendorToEdit, setVendorToEdit] = useState<Vendor | null>(null);
   const [showVendorForm, setShowVendorForm] = useState(false);
   const [showGlobalPurchaseModal, setShowGlobalPurchaseModal] = useState(false);
+  const [entryToEditForPurchase, setEntryToEditForPurchase] = useState<VendorLedgerEntry | null>(null);
 
   // Financial Metrics
   const totalVendorDue = vendors.reduce(
@@ -468,9 +470,11 @@ export const VendorKhataView: React.FC = () => {
       <VendorPurchaseModal
         isOpen={showGlobalPurchaseModal}
         initialVendorId={selectedVendorForPurchase?.id || null}
+        entryToEdit={entryToEditForPurchase}
         onClose={() => {
           setShowGlobalPurchaseModal(false);
           setSelectedVendorForPurchase(null);
+          setEntryToEditForPurchase(null);
         }}
         onPurchaseComplete={async (createdEntry) => {
           if (createdEntry) {
@@ -479,6 +483,7 @@ export const VendorKhataView: React.FC = () => {
               setCreatedPurchaseBill({ entry: createdEntry, vendor: v });
             }
           }
+          setEntryToEditForPurchase(null);
         }}
       />
 
@@ -507,6 +512,27 @@ export const VendorKhataView: React.FC = () => {
         isOpen={Boolean(createdPurchaseBill)}
         vendorBill={createdPurchaseBill}
         onClose={() => setCreatedPurchaseBill(null)}
+        onEdit={() => {
+          if (createdPurchaseBill) {
+            setEntryToEditForPurchase(createdPurchaseBill.entry);
+            setSelectedVendorForPurchase(createdPurchaseBill.vendor);
+            setCreatedPurchaseBill(null);
+            setShowGlobalPurchaseModal(true);
+          }
+        }}
+        onDelete={async () => {
+          if (!createdPurchaseBill?.entry.id) return;
+          const confirmMsg = `क्या आप वाकई खरीद बिल #${createdPurchaseBill.entry.billNumber || createdPurchaseBill.entry.id} (कुल: ₹${createdPurchaseBill.entry.amount}) को हटाना चाहते हैं?\n\n• इस बिल का खरीदा गया सामान इन्वेंटरी (Stock) से घट जाएगा।\n• सप्लायर का बकाया हिसाब (Debt) स्वतः कम हो जाएगा।`;
+          if (!window.confirm(confirmMsg)) return;
+
+          try {
+            await deleteSupplierBill(createdPurchaseBill.entry.id, settings);
+            setCreatedPurchaseBill(null);
+          } catch (err: any) {
+            console.error('Failed to delete supplier bill:', err);
+            alert('सप्लायर बिल हटाने में त्रुटि: ' + (err?.message || 'अज्ञात समस्या'));
+          }
+        }}
       />
 
       <VendorFormModal

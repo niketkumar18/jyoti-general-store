@@ -21,7 +21,9 @@ import {
   ExternalLink,
   Receipt,
   Eye,
-  ShoppingBag
+  ShoppingBag,
+  Edit,
+  Trash2
 } from 'lucide-react';
 import type { Vendor, VendorLedgerEntry, UnitType } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
@@ -33,6 +35,7 @@ import { exportVendorKhataToCsv } from '../../utils/excelExport';
 import { VendorPaymentModal } from './VendorPaymentModal';
 import { VendorPurchaseModal } from './VendorPurchaseModal';
 import { InvoiceViewModal } from '../bill/InvoiceViewModal';
+import { deleteSupplierBill } from '../../utils/billManager';
 
 interface VendorLedgerModalProps {
   isOpen: boolean;
@@ -56,6 +59,7 @@ export const VendorLedgerModal: React.FC<VendorLedgerModalProps> = ({
   const [showPurchaseModal, setShowPurchaseModal] = useState(false);
   const [selectedBillImage, setSelectedBillImage] = useState<string | null>(null);
   const [selectedPurchaseEntry, setSelectedPurchaseEntry] = useState<VendorLedgerEntry | null>(null);
+  const [entryToEdit, setEntryToEdit] = useState<VendorLedgerEntry | null>(null);
 
   // Live query for current vendor state (so balance updates immediately)
   const currentVendor = useLiveQuery(
@@ -87,6 +91,28 @@ export const VendorLedgerModal: React.FC<VendorLedgerModalProps> = ({
 
   const handleExportCsv = () => {
     exportVendorKhataToCsv(currentVendor, ledgerEntries);
+  };
+
+  const handleEditPurchase = (entry: VendorLedgerEntry) => {
+    setEntryToEdit(entry);
+    setShowPurchaseModal(true);
+  };
+
+  const handleDeletePurchase = async (entry: VendorLedgerEntry) => {
+    if (!entry.id) return;
+    const billNum = entry.billNumber || entry.id;
+    const confirmMsg = `क्या आप वाकई खरीद बिल #${billNum} (कुल: ₹${entry.amount}) को हटाना चाहते हैं?\n\n• इस बिल का खरीदा गया सामान इन्वेंटरी (Stock) से घट जाएगा।\n• सप्लायर को देना बाकी हिसाब (Debt) स्वतः कम हो जाएगा।`;
+    if (!window.confirm(confirmMsg)) return;
+
+    try {
+      await deleteSupplierBill(entry.id, settings);
+      if (selectedPurchaseEntry?.id === entry.id) {
+        setSelectedPurchaseEntry(null);
+      }
+    } catch (err: any) {
+      console.error('Failed to delete supplier bill:', err);
+      alert('सप्लायर बिल हटाने में त्रुटि: ' + (err?.message || 'अज्ञात समस्या'));
+    }
   };
 
   const filteredEntries = ledgerEntries.filter((entry) => {
@@ -430,7 +456,7 @@ export const VendorLedgerModal: React.FC<VendorLedgerModalProps> = ({
                               </div>
                             )}
 
-                            {/* Action Buttons: View Full Bill & Attached Photo */}
+                            {/* Action Buttons: View Full Bill, Edit, Delete & Attached Photo */}
                             {isPurchase && (
                               <div className="mt-2.5 flex items-center gap-2 flex-wrap">
                                 <button
@@ -439,7 +465,27 @@ export const VendorLedgerModal: React.FC<VendorLedgerModalProps> = ({
                                   className="inline-flex items-center gap-1.5 text-xs font-extrabold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 active:scale-95 px-3 py-1.5 rounded-xl border border-indigo-200 transition-all cursor-pointer shadow-xs"
                                 >
                                   <Receipt className="w-3.5 h-3.5 text-indigo-600" />
-                                  <span>🧾 पूरी बिल रसीद देखें व डाउनलोड (View / Print Bill)</span>
+                                  <span>🧾 पूरी बिल रसीद देखें व डाउनलोड</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleEditPurchase(entry)}
+                                  className="inline-flex items-center gap-1 text-xs font-extrabold text-amber-800 bg-amber-50 hover:bg-amber-100 active:scale-95 px-2.5 py-1.5 rounded-xl border border-amber-200 transition-colors cursor-pointer"
+                                  title="बिल में छूटे हुए सामान जोड़ें या बदलें"
+                                >
+                                  <Edit className="w-3.5 h-3.5 text-amber-600" />
+                                  <span>✏️ एडिट</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeletePurchase(entry)}
+                                  className="inline-flex items-center gap-1 text-xs font-extrabold text-rose-800 bg-rose-50 hover:bg-rose-100 active:scale-95 px-2.5 py-1.5 rounded-xl border border-rose-200 transition-colors cursor-pointer"
+                                  title="बिल हटाएं"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                                  <span>🗑️ हटाएं</span>
                                 </button>
 
                                 {entry.billImageUrl && (
@@ -571,13 +617,34 @@ export const VendorLedgerModal: React.FC<VendorLedgerModalProps> = ({
                           </td>
 
                           <td className="p-2.5 sm:p-3 text-center align-top whitespace-nowrap">
-                            <button
-                              onClick={() => setSelectedPurchaseEntry(entry)}
-                              className="py-1 px-3 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white text-[11px] font-bold rounded-lg shadow-2xs flex items-center gap-1 mx-auto transition-all cursor-pointer"
-                            >
-                              <Eye className="w-3 h-3" />
-                              <span>बिल देखें व डाउनलोड</span>
-                            </button>
+                            <div className="flex items-center justify-center gap-1.5">
+                              <button
+                                onClick={() => setSelectedPurchaseEntry(entry)}
+                                className="py-1 px-2.5 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white text-[11px] font-bold rounded-lg shadow-2xs flex items-center gap-1 transition-all cursor-pointer"
+                                title="बिल पर्ची देखें व डाउनलोड करें"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>देखें</span>
+                              </button>
+
+                              <button
+                                onClick={() => handleEditPurchase(entry)}
+                                className="py-1 px-2.5 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white text-[11px] font-bold rounded-lg shadow-2xs flex items-center gap-1 transition-all cursor-pointer"
+                                title="बिल में छूटे हुए सामान जोड़ें या बदलें"
+                              >
+                                <Edit className="w-3.5 h-3.5" />
+                                <span>एडिट</span>
+                              </button>
+
+                              <button
+                                onClick={() => handleDeletePurchase(entry)}
+                                className="py-1 px-2 bg-rose-500 hover:bg-rose-600 active:scale-95 text-white text-[11px] font-bold rounded-lg shadow-2xs flex items-center gap-1 transition-all cursor-pointer"
+                                title="बिल हटाएं (स्टॉक व बकाया वापस होगा)"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>हटाएं</span>
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -614,11 +681,16 @@ export const VendorLedgerModal: React.FC<VendorLedgerModalProps> = ({
       <VendorPurchaseModal
         isOpen={showPurchaseModal}
         initialVendorId={currentVendor.id}
-        onClose={() => setShowPurchaseModal(false)}
+        entryToEdit={entryToEdit}
+        onClose={() => {
+          setShowPurchaseModal(false);
+          setEntryToEdit(null);
+        }}
         onPurchaseComplete={(createdEntry) => {
           if (createdEntry) {
             setSelectedPurchaseEntry(createdEntry);
           }
+          setEntryToEdit(null);
         }}
       />
 
@@ -637,6 +709,18 @@ export const VendorLedgerModal: React.FC<VendorLedgerModalProps> = ({
             : null
         }
         onClose={() => setSelectedPurchaseEntry(null)}
+        onEdit={() => {
+          if (selectedPurchaseEntry) {
+            const toEdit = selectedPurchaseEntry;
+            setSelectedPurchaseEntry(null);
+            handleEditPurchase(toEdit);
+          }
+        }}
+        onDelete={() => {
+          if (selectedPurchaseEntry) {
+            handleDeletePurchase(selectedPurchaseEntry);
+          }
+        }}
       />
 
       {/* Bill Image Viewer Modal */}

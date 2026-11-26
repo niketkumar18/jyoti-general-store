@@ -26,6 +26,7 @@ import { QuickStockAdjustModal } from './QuickStockAdjustModal';
 import { CategoryManageModal } from './CategoryManageModal';
 import { VendorPurchaseModal } from '../khata/VendorPurchaseModal';
 import { InvoiceViewModal } from '../bill/InvoiceViewModal';
+import { deleteSupplierBill } from '../../utils/billManager';
 
 export const InventoryScreen: React.FC = () => {
   const { language, t } = useLanguage();
@@ -46,6 +47,7 @@ export const InventoryScreen: React.FC = () => {
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
   const [isVendorPurchaseOpen, setIsVendorPurchaseOpen] = useState(false);
   const [selectedPurchaseItemId, setSelectedPurchaseItemId] = useState<number | null>(null);
+  const [entryToEditForPurchase, setEntryToEditForPurchase] = useState<VendorLedgerEntry | null>(null);
   const [createdPurchaseBill, setCreatedPurchaseBill] = useState<{ entry: VendorLedgerEntry; vendor: Vendor } | null>(null);
 
   // Filter items
@@ -380,9 +382,11 @@ export const InventoryScreen: React.FC = () => {
       <VendorPurchaseModal
         isOpen={isVendorPurchaseOpen}
         initialItemId={selectedPurchaseItemId}
+        entryToEdit={entryToEditForPurchase}
         onClose={() => {
           setIsVendorPurchaseOpen(false);
           setSelectedPurchaseItemId(null);
+          setEntryToEditForPurchase(null);
         }}
         onPurchaseComplete={async (createdEntry) => {
           if (createdEntry) {
@@ -391,6 +395,7 @@ export const InventoryScreen: React.FC = () => {
               setCreatedPurchaseBill({ entry: createdEntry, vendor: v });
             }
           }
+          setEntryToEditForPurchase(null);
         }}
       />
 
@@ -399,6 +404,26 @@ export const InventoryScreen: React.FC = () => {
         isOpen={Boolean(createdPurchaseBill)}
         vendorBill={createdPurchaseBill}
         onClose={() => setCreatedPurchaseBill(null)}
+        onEdit={() => {
+          if (createdPurchaseBill) {
+            setEntryToEditForPurchase(createdPurchaseBill.entry);
+            setCreatedPurchaseBill(null);
+            setIsVendorPurchaseOpen(true);
+          }
+        }}
+        onDelete={async () => {
+          if (!createdPurchaseBill?.entry.id) return;
+          const confirmMsg = `क्या आप वाकई खरीद बिल #${createdPurchaseBill.entry.billNumber || createdPurchaseBill.entry.id} (कुल: ₹${createdPurchaseBill.entry.amount}) को हटाना चाहते हैं?\n\n• इस बिल का खरीदा गया सामान इन्वेंटरी (Stock) से घट जाएगा।\n• सप्लायर का बकाया हिसाब (Debt) स्वतः कम हो जाएगा।`;
+          if (!window.confirm(confirmMsg)) return;
+
+          try {
+            await deleteSupplierBill(createdPurchaseBill.entry.id, settings);
+            setCreatedPurchaseBill(null);
+          } catch (err: any) {
+            console.error('Failed to delete supplier bill:', err);
+            alert('सप्लायर बिल हटाने में त्रुटि: ' + (err?.message || 'अज्ञात समस्या'));
+          }
+        }}
       />
 
       {/* Mobile Floating Action Button (+ नया सामान) - Always visible when scrolling on mobile */}

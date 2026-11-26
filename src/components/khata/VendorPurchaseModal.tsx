@@ -20,6 +20,7 @@ import { useSettings } from '../../context/SettingsContext';
 import { formatCurrency } from '../../utils/formatters';
 import { playSuccessChime } from '../../utils/audio';
 import { syncTwoWay, syncItemsToGoogleSheets, syncVendorsToGoogleSheets } from '../../utils/googleSheetsSync';
+import { updateSupplierBill } from '../../utils/billManager';
 
 export interface PurchaseItemRow {
   rowId: string;
@@ -38,6 +39,7 @@ interface VendorPurchaseModalProps {
   isOpen: boolean;
   initialVendorId?: number | null;
   initialItemId?: number | null;
+  entryToEdit?: VendorLedgerEntry | null;
   onClose: () => void;
   onPurchaseComplete?: (createdEntry?: VendorLedgerEntry) => void;
 }
@@ -46,6 +48,7 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
   isOpen,
   initialVendorId,
   initialItemId,
+  entryToEdit,
   onClose,
   onPurchaseComplete
 }) => {
@@ -105,17 +108,62 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
     reader.readAsDataURL(file);
   };
 
+  // Pre-populate form when editing an existing bill
+  useEffect(() => {
+    if (entryToEdit && isOpen) {
+      setSelectedVendorId(entryToEdit.vendorId);
+      setBillNumber(entryToEdit.billNumber || '');
+      setBillImage(entryToEdit.billImageUrl || null);
+      setPaymentMode((entryToEdit.paymentMode as any) || 'CASH');
+      setPaidAmount(typeof entryToEdit.paidAmount === 'number' ? entryToEdit.paidAmount : (entryToEdit.amount || 0));
+      setHasManuallyEditedPaid(true);
+      setNotes(entryToEdit.description || '');
+
+      const itemsList = (entryToEdit.items && entryToEdit.items.length > 0)
+        ? entryToEdit.items
+        : entryToEdit.itemName
+          ? [{
+              name: entryToEdit.itemName,
+              quantity: entryToEdit.itemQuantity || 1,
+              unit: entryToEdit.itemUnit || ('PCS' as UnitType),
+              costPrice: entryToEdit.unitCostPrice || 0,
+              total: entryToEdit.amount,
+              itemId: entryToEdit.itemId
+            }]
+          : [];
+
+      if (itemsList.length > 0) {
+        setPurchaseItems(
+          itemsList.map((it, idx) => ({
+            rowId: `row-${idx}-${Date.now()}`,
+            itemId: it.itemId || 'NEW',
+            name: it.name,
+            category: 'other',
+            quantity: it.quantity,
+            unit: it.unit,
+            ratePerUnit: it.costPrice,
+            totalCost: it.total || Number((it.quantity * it.costPrice).toFixed(2)),
+            newSellingPrice: '',
+            updateSellingPriceInGrid: false
+          }))
+        );
+      }
+    }
+  }, [entryToEdit, isOpen]);
+
   // Synchronize initialVendorId and fallback to first vendor or item vendor
   useEffect(() => {
+    if (entryToEdit) return;
     if (initialVendorId) {
       setSelectedVendorId(initialVendorId);
     } else if (vendors.length > 0 && selectedVendorId === '') {
       setSelectedVendorId(vendors[0].id || '');
     }
-  }, [initialVendorId, vendors]);
+  }, [initialVendorId, vendors, entryToEdit]);
 
   // Synchronize initialItemId when opened from stock page
   useEffect(() => {
+    if (entryToEdit) return;
     if (initialItemId && items.length > 0) {
       const matched = items.find((i) => i.id === initialItemId);
       if (matched) {
@@ -158,7 +206,7 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
         ]);
       }
     }
-  }, [initialItemId, isOpen]);
+  }, [initialItemId, isOpen, entryToEdit]);
 
   // Calculate Total Bill Cost
   const totalBillCost = useMemo(() => {
@@ -372,6 +420,112 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
       return;
     }
 
+    // Branch for Editing an Existing Purchase Bill
+    if (entryToEdit && entryToEdit.id) {
+      setIsSubmitting(true);
+      try {
+        const processedItemsForLedger: Array<{
+          name: string;
+          quantity: number;
+          unit: UnitType;
+          costPrice: number;
+          total: number;
+          itemId?: number;
+        }> = [];
+
+        for (const row of purchaseItems) {
+          const numQty = typeof row.quantity === 'number' && row.quantity > 0 ? row.quantity : 0;
+          const numRate = typeof row.ratePerUnit === 'number' && row.ratePerUnit > 0 ? row.ratePerUnit : 0;
+          const numTotal = typeof row.totalCost === 'number' && row.totalCost > 0 ? row.totalCost : Number((numQty * numRate).toFixed(2));
+
+          if (row.itemId === 'NEW') {
+            const effectiveCost = numRate;
+            const effectiveSale = typeof row.newSellingPrice === 'number' && row.newSellingPrice > 0
+              ? row.newSellingPrice
+              : Math.round(effectiveCost * 1.25);
+
+            const createdId = await db.items.add({
+              nameHi: row.name.trim(),
+              nameEn: row.name.trim(),
+              category: row.category || 'other',
+              unit: row.unit,
+              salePrice: effectiveSale,
+              costPrice: effectiveCost,
+              stockQty: 0, // updateSupplierBill adds the qty delta
+              lowStockThreshold: 5,
+              preferredVendorId: vendor.id,
+              preferredVendorName: vendor.firmName || vendor.name,
+              createdAt: Date.now(),
+              updatedAt: Date.now()
+            });
+
+            processedItemsForLedger.push({
+              name: row.name.trim(),
+              quantity: numQty,
+              unit: row.unit,
+              costPrice: effectiveCost,
+              total: numTotal,
+              itemId: createdId as number
+            });
+          } else if (typeof row.itemId === 'number') {
+            const dbItem = await db.items.get(row.itemId);
+            if (row.updateSellingPriceInGrid && typeof row.newSellingPrice === 'number' && row.newSellingPrice > 0 && dbItem) {
+              await db.items.update(dbItem.id!, {
+                salePrice: row.newSellingPrice,
+                updatedAt: Date.now()
+              });
+            }
+            processedItemsForLedger.push({
+              name: row.name.trim() || dbItem?.nameHi || dbItem?.nameEn || 'Item',
+              quantity: numQty,
+              unit: row.unit || dbItem?.unit || 'PIECE',
+              costPrice: numRate,
+              total: numTotal,
+              itemId: row.itemId
+            });
+          }
+        }
+
+        const itemsSummaryDesc = processedItemsForLedger
+          .map(it => `${it.name} (${it.quantity} ${it.unit} @ ₹${it.costPrice})`)
+          .join(', ');
+
+        const updatedEntry = await updateSupplierBill(
+          entryToEdit.id,
+          {
+            vendorId: vendor.id!,
+            amount: totalBillCost,
+            paidAmount: numPaid,
+            dueAmount: calculatedDue,
+            paymentMode: paymentMode,
+            billNumber: billNumber.trim() || undefined,
+            billImageUrl: billImage || undefined,
+            items: processedItemsForLedger,
+            description: `माल खरीद: ${itemsSummaryDesc} — नकद: ₹${numPaid}, उधार: ₹${calculatedDue}`
+          },
+          settings
+        );
+
+        if (settings.googleSheetsUrl) {
+          await syncItemsToGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
+          await syncVendorsToGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
+        }
+
+        if (settings.enableSound) {
+          playSuccessChime();
+        }
+
+        if (onPurchaseComplete) onPurchaseComplete(updatedEntry);
+        onClose();
+      } catch (err: any) {
+        console.error('Failed to update stock purchase bill:', err);
+        alert('सप्लायर बिल अपडेट करने में त्रुटि: ' + (err?.message || 'अज्ञात समस्या'));
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const processedItemsForLedger: Array<{
@@ -525,17 +679,19 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/75 backdrop-blur-sm animate-in fade-in">
       <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-2xl w-full overflow-hidden flex flex-col max-h-[94dvh]">
         {/* Header */}
-        <div className="bg-gradient-to-r from-emerald-800 to-green-900 text-white p-4 sm:p-5 flex items-center justify-between shrink-0">
+        <div className={`bg-gradient-to-r ${entryToEdit ? 'from-indigo-900 via-indigo-800 to-purple-950' : 'from-emerald-800 to-green-900'} text-white p-4 sm:p-5 flex items-center justify-between shrink-0`}>
           <div className="flex items-center gap-2.5">
-            <div className="p-2 bg-emerald-700/80 rounded-xl">
-              <PackagePlus className="w-5 h-5 text-emerald-300" />
+            <div className={`p-2 ${entryToEdit ? 'bg-indigo-700/80' : 'bg-emerald-700/80'} rounded-xl`}>
+              <PackagePlus className={`w-5 h-5 ${entryToEdit ? 'text-indigo-300' : 'text-emerald-300'}`} />
             </div>
             <div>
               <h3 className="font-black text-base sm:text-lg">
-                📦 सप्लायर माल खरीद बिल (Stock Inward)
+                {entryToEdit ? '✏️ सप्लायर खरीद बिल सुधारें (Edit Bill)' : '📦 सप्लायर माल खरीद बिल (Stock Inward)'}
               </h3>
-              <p className="text-emerald-200 text-xs">
-                एक ही बिल में कई सामान जोड़ें, स्टॉक बढ़ाएं और खाता अपडेट करें
+              <p className={`${entryToEdit ? 'text-indigo-200' : 'text-emerald-200'} text-xs`}>
+                {entryToEdit
+                  ? 'सामान जोड़ें या हटाएं, दर/मात्रा बदलें - स्टॉक और बकाया स्वतः ठीक होगा'
+                  : 'एक ही बिल में कई सामान जोड़ें, स्टॉक बढ़ाएं और खाता अपडेट करें'}
               </p>
             </div>
           </div>
@@ -1072,13 +1228,13 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
             <button
               type="submit"
               disabled={isSubmitting}
-              className="flex-1 py-3 px-4 bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-700 active:scale-98 text-white font-extrabold text-sm rounded-xl shadow-lg shadow-emerald-700/30 flex items-center justify-center gap-2 cursor-pointer transition-all"
+              className={`flex-1 py-3 px-4 bg-gradient-to-r ${entryToEdit ? 'from-indigo-600 to-purple-600 hover:from-indigo-700 shadow-indigo-700/30' : 'from-emerald-600 to-green-600 hover:from-emerald-700 shadow-emerald-700/30'} active:scale-98 text-white font-extrabold text-sm rounded-xl shadow-lg flex items-center justify-center gap-2 cursor-pointer transition-all`}
             >
               <CheckCircle className="w-4 h-4" />
               <span>
                 {isSubmitting
-                  ? 'स्टॉक अपडेट हो रहा है...'
-                  : `स्टॉक में जोड़ें (${purchaseItems.length} सामान)`}
+                  ? (entryToEdit ? 'बिल अपडेट हो रहा है...' : 'स्टॉक अपडेट हो रहा है...')
+                  : (entryToEdit ? `✓ सप्लायर बिल अपडेट करें (${purchaseItems.length} सामान)` : `स्टॉक में जोड़ें (${purchaseItems.length} सामान)`)}
               </span>
               <ArrowRight className="w-4 h-4 ml-0.5" />
             </button>

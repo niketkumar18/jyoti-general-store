@@ -10,7 +10,9 @@ import {
   Clock,
   ShoppingBag,
   Eye,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Edit,
+  Trash2
 } from 'lucide-react';
 import type { Customer, Invoice, InvoiceItem } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
@@ -21,6 +23,8 @@ import { CreditBadge } from '../common/CreditBadge';
 import { openWhatsAppReminder } from '../../utils/whatsapp';
 import { ReceivePaymentModal } from './ReceivePaymentModal';
 import { InvoiceViewModal } from '../bill/InvoiceViewModal';
+import { CustomerBillEditModal } from '../bill/CustomerBillEditModal';
+import { deleteCustomerInvoice } from '../../utils/billManager';
 
 interface CustomerLedgerModalProps {
   isOpen: boolean;
@@ -38,6 +42,7 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
   const [showReceiveModal, setShowReceiveModal] = useState(false);
   const [activeTab, setActiveTab] = useState<'LEDGER' | 'INVOICES'>('LEDGER');
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
+  const [invoiceToEdit, setInvoiceToEdit] = useState<Invoice | null>(null);
 
   // Live Query customer ledger entries sorted chronologically
   const ledgerEntries = useLiveQuery(
@@ -92,6 +97,26 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
 
   const handleViewInvoiceDetails = (invoice: Invoice) => {
     setSelectedInvoice(invoice);
+  };
+
+  const handleEditInvoice = (invoice: Invoice) => {
+    setInvoiceToEdit(invoice);
+  };
+
+  const handleDeleteInvoice = async (invoice: Invoice) => {
+    if (!invoice.id) return;
+    const confirmMsg = `क्या आप वाकई बिल #${invoice.invoiceNumber} (कुल: ₹${invoice.grandTotal}) को हटाना चाहते हैं?\n\n• बिके हुए सभी सामान की मात्रा इन्वेंटरी (Stock) में वापस जुड़ जाएगी।\n• ग्राहक का बकाया (Due) बैलेंस स्वतः कम हो जाएगा।`;
+    if (!window.confirm(confirmMsg)) return;
+
+    try {
+      await deleteCustomerInvoice(invoice.id, settings);
+      if (selectedInvoice?.id === invoice.id) {
+        setSelectedInvoice(null);
+      }
+    } catch (err: any) {
+      console.error('Failed to delete customer invoice:', err);
+      alert('बिल हटाने में त्रुटि: ' + (err?.message || 'अज्ञात समस्या'));
+    }
   };
 
   const handleViewLedgerBill = (entry: any) => {
@@ -332,15 +357,47 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
                               </div>
                             ) : null}
 
-                            {/* View Bill Button */}
+                            {/* View Bill, Edit & Delete Buttons for Debit (Bills) */}
                             {isDebit && (
-                              <div className="mt-2">
+                              <div className="mt-2 flex items-center gap-2 flex-wrap">
                                 <button
                                   onClick={() => handleViewLedgerBill(entry)}
                                   className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 rounded-lg border border-emerald-200 transition-colors cursor-pointer"
                                 >
                                   <Receipt className="w-3 h-3 text-emerald-600" />
-                                  <span>🧾 पूरी बिल रसीद देखें (View Bill / PDF)</span>
+                                  <span>🧾 पूरी बिल रसीद देखें</span>
+                                </button>
+
+                                <button
+                                  onClick={() => {
+                                    const inv = (entry.billId && invoiceMap.get(entry.billId)) ||
+                                      (entry.invoiceNumber && invoiceMap.get(entry.invoiceNumber));
+                                    if (inv) {
+                                      handleEditInvoice(inv);
+                                    } else {
+                                      handleViewLedgerBill(entry);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 bg-amber-50 hover:bg-amber-100 px-2 py-1 rounded-lg border border-amber-200 transition-colors cursor-pointer"
+                                  title="बिल में सामान जोड़ें या बदलें"
+                                >
+                                  <Edit className="w-3 h-3 text-amber-600" />
+                                  <span>✏️ एडिट</span>
+                                </button>
+
+                                <button
+                                  onClick={() => {
+                                    const inv = (entry.billId && invoiceMap.get(entry.billId)) ||
+                                      (entry.invoiceNumber && invoiceMap.get(entry.invoiceNumber));
+                                    if (inv) {
+                                      handleDeleteInvoice(inv);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-800 bg-rose-50 hover:bg-rose-100 px-2 py-1 rounded-lg border border-rose-200 transition-colors cursor-pointer"
+                                  title="बिल हटाएं"
+                                >
+                                  <Trash2 className="w-3 h-3 text-rose-600" />
+                                  <span>🗑️ हटाएं</span>
                                 </button>
                               </div>
                             )}
@@ -444,14 +501,35 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
                           {inv.dueAmount > 0 ? formatCurrency(inv.dueAmount) : '—'}
                         </td>
 
-                        <td className="p-2.5 sm:p-3 text-center align-top">
-                          <button
-                            onClick={() => handleViewInvoiceDetails(inv)}
-                            className="py-1 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-lg shadow-2xs flex items-center gap-1 mx-auto transition-all cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>देखें / पर्ची</span>
-                          </button>
+                        <td className="p-2.5 sm:p-3 text-center align-top whitespace-nowrap">
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              onClick={() => handleViewInvoiceDetails(inv)}
+                              className="py-1 px-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-[11px] font-bold rounded-lg shadow-2xs flex items-center gap-1 transition-all cursor-pointer"
+                              title="बिल पर्ची देखें"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>देखें</span>
+                            </button>
+
+                            <button
+                              onClick={() => handleEditInvoice(inv)}
+                              className="py-1 px-2.5 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white text-[11px] font-bold rounded-lg shadow-2xs flex items-center gap-1 transition-all cursor-pointer"
+                              title="बिल में सामान जोड़ें या बदलें"
+                            >
+                              <Edit className="w-3.5 h-3.5" />
+                              <span>एडिट</span>
+                            </button>
+
+                            <button
+                              onClick={() => handleDeleteInvoice(inv)}
+                              className="py-1 px-2 bg-rose-500 hover:bg-rose-600 active:scale-95 text-white text-[11px] font-bold rounded-lg shadow-2xs flex items-center gap-1 transition-all cursor-pointer"
+                              title="बिल हटाएं (स्टॉक व उधारी वापस होगी)"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>हटाएं</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -502,8 +580,27 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
           customerTotalBalance={currentCustomer.currentBalance}
           onClose={() => setSelectedInvoice(null)}
           onStartNewBill={() => setSelectedInvoice(null)}
+          onEdit={() => {
+            const inv = selectedInvoice;
+            setSelectedInvoice(null);
+            setInvoiceToEdit(inv);
+          }}
+          onDelete={() => {
+            handleDeleteInvoice(selectedInvoice);
+          }}
         />
       )}
+
+      {/* Customer Bill Edit Modal */}
+      <CustomerBillEditModal
+        isOpen={Boolean(invoiceToEdit)}
+        invoice={invoiceToEdit}
+        onClose={() => setInvoiceToEdit(null)}
+        onSaved={(updated) => {
+          setInvoiceToEdit(null);
+          setSelectedInvoice(updated);
+        }}
+      />
     </div>
   );
 };
