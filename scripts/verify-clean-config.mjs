@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+
+const EXPECTED_WEB_APP_URL =
+  'https://script.google.com/macros/s/AKfycbw4sp2mUWdeJGJ0o7d43l3Bst1WiTidzt8vnQt96UdQ-w7dbJ0lbyQ7CpqMAt69EtKp8Q/exec';
+const LEGACY_SHEET_ID = '1_RZUvzdgP4TUIVl0M0DyUTyyIgjkSmQ_nhlvgm781N0';
+const LEGACY_SCRIPT_ID = 'AKfycbzPkVZvXdW3';
+
+const seedSrc = fs.readFileSync(new URL('../src/db/seedData.ts', import.meta.url), 'utf8');
+assert.ok(seedSrc.includes(`'${EXPECTED_WEB_APP_URL}'`), 'DEFAULT_GOOGLE_SHEETS_URL must match new Web App URL');
+assert.ok(seedSrc.includes("DEFAULT_GOOGLE_SHEET_DOCUMENT_URL = ''"), 'DEFAULT_GOOGLE_SHEET_DOCUMENT_URL must be empty');
+assert.ok(seedSrc.includes('sampleItems: Omit<InventoryItem, \'id\'>[] = []'), 'sampleItems must be empty');
+assert.ok(seedSrc.includes('sampleCustomers: Omit<Customer, \'id\'>[] = []'), 'sampleCustomers must be empty');
+assert.ok(seedSrc.includes('sampleVendors: Omit<Vendor, \'id\'>[] = []'), 'sampleVendors must be empty');
+
+const syncSrc = fs.readFileSync(new URL('../src/utils/googleSheetsSync.ts', import.meta.url), 'utf8');
+const tplMatch = syncSrc.match(/export const GOOGLE_APPS_SCRIPT_TEMPLATE = `([\s\S]*?)\n`;/);
+assert.ok(tplMatch, 'GOOGLE_APPS_SCRIPT_TEMPLATE must exist');
+const tpl = tplMatch[1];
+
+assert.doesNotMatch(tpl, new RegExp(LEGACY_SHEET_ID), 'Template must not reference legacy sheet ID');
+assert.doesNotMatch(tpl, new RegExp(LEGACY_SCRIPT_ID), 'Template must not reference legacy script ID');
+assert.doesNotMatch(tpl, /Jyoti|ज्योति|MJ\/SL\//, 'Template must not contain legacy store/demo data');
+
+new Function(tpl);
+
+for (const tab of ['Invoices', 'Ledger', 'Customers', 'Inventory', 'Vendors', 'VendorLedger']) {
+  assert.ok(tpl.includes(`name: '${tab}'`), `Template must define ${tab} tab`);
+}
+
+console.log('All DEN-LEN clean config & template checks passed.');

@@ -262,14 +262,16 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
               लैपटॉप, मोबाइल या सीधे Google Sheet में सामान, ग्राहक या बिल अपडेट करें — सब जगह तुरंत लाइव दिखेगा।
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              <a
-                href={settings.googleSheetDocumentUrl || 'https://docs.google.com/spreadsheets/d/1_RZUvzdgP4TUIVl0M0DyUTyyIgjkSmQ_nhlvgm781N0/edit?gid=1348342111#gid=1348342111'}
-                target="_blank"
-                rel="noreferrer"
-                className="px-3.5 py-1.5 bg-emerald-300 hover:bg-emerald-200 active:scale-95 text-emerald-950 font-black text-xs rounded-lg transition-all inline-flex items-center gap-1 shadow-sm cursor-pointer"
-              >
-                <span>📊 Google Sheet खोलें ↗</span>
-              </a>
+              {settings.googleSheetDocumentUrl && (
+                <a
+                  href={settings.googleSheetDocumentUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-3.5 py-1.5 bg-emerald-300 hover:bg-emerald-200 active:scale-95 text-emerald-950 font-black text-xs rounded-lg transition-all inline-flex items-center gap-1 shadow-sm cursor-pointer"
+                >
+                  <span>📊 Google Sheet खोलें ↗</span>
+                </a>
+              )}
               <button
                 onClick={async () => {
                   const msg = await forceResetFromCloud();

@@ -92,7 +92,7 @@ export const VendorKhataView: React.FC = () => {
     exportVendorKhataToCsv(
       {
         name: 'सभी सप्लायर (All Vendors)',
-        firmName: 'ज्योति जनरल स्टोर',
+        firmName: settings.shopName || 'DEN Kirana Store',
         mobile: '',
         currentBalance: totalVendorDue,
         totalPurchased: totalPurchases,

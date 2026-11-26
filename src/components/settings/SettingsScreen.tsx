@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
 import { 
   Settings, 
   Store, 
@@ -21,17 +22,24 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
 import { GOOGLE_APPS_SCRIPT_TEMPLATE } from '../../utils/googleSheetsSync';
 import { db } from '../../db';
-import { initialSettings, sampleItems, sampleCustomers } from '../../db/seedData';
 
 export const SettingsScreen: React.FC = () => {
   const { language, t } = useLanguage();
-  const { settings, updateSettings, isSyncing, syncNow, forceResetFromCloud } = useSettings();
+  const { settings, updateSettings, isSyncing, syncNow, forceResetFromCloud, createSheetTemplate } = useSettings();
 
   const [formData, setFormData] = useState({ ...settings });
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [copiedScript, setCopiedScript] = useState(false);
   const [syncStatusMsg, setSyncStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFormData((prev) => ({
+      ...prev,
+      googleSheetsUrl: prev.googleSheetsUrl || settings.googleSheetsUrl,
+      googleSheetDocumentUrl: prev.googleSheetDocumentUrl || settings.googleSheetDocumentUrl
+    }));
+  }, [settings.googleSheetsUrl, settings.googleSheetDocumentUrl]);
 
   const handleManualSync = async () => {
     setSyncStatusMsg(null);
@@ -53,6 +61,18 @@ export const SettingsScreen: React.FC = () => {
       setTimeout(() => setSyncStatusMsg(null), 5000);
     } catch (err: any) {
       setSyncStatusMsg('त्रुटि: ' + (err?.message || 'कनेक्शन विफल'));
+      setTimeout(() => setSyncStatusMsg(null), 5000);
+    }
+  };
+
+  const handleCreateTemplate = async () => {
+    setSyncStatusMsg(null);
+    try {
+      const msg = await createSheetTemplate();
+      setSyncStatusMsg(msg);
+      setTimeout(() => setSyncStatusMsg(null), 5000);
+    } catch (err: any) {
+      setSyncStatusMsg('त्रुटि: ' + (err?.message || 'टेम्पलेट बनाने में विफल'));
       setTimeout(() => setSyncStatusMsg(null), 5000);
     }
   };
@@ -403,7 +423,7 @@ export const SettingsScreen: React.FC = () => {
               </div>
               <div>
                 <div className="font-bold text-slate-900 text-xs sm:text-sm">
-                  मास्टर स्प्रेडशीट: <span className="text-emerald-800">Jyoti General Store DB</span>
+                  मास्टर स्प्रेडशीट: <span className="text-emerald-800">{formData.shopName || 'DEN Kirana Cloud DB'}</span>
                 </div>
                 <div className="text-[11px] text-slate-500">
                   मोबाइल, लैपटॉप या सीधे शीट में कहीं भी जोड़ें या हटाएं — सब जगह तुरंत स्वतः सिंक होता है।
@@ -411,16 +431,28 @@ export const SettingsScreen: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
-              <a
-                href={formData.googleSheetDocumentUrl || 'https://docs.google.com/spreadsheets/d/1_RZUvzdgP4TUIVl0M0DyUTyyIgjkSmQ_nhlvgm781N0/edit?gid=1348342111#gid=1348342111'}
-                target="_blank"
-                rel="noreferrer"
-                className="flex-1 sm:flex-none px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 active:scale-95 text-white text-xs font-extrabold rounded-xl shadow flex items-center justify-center gap-1.5 transition-all"
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+              {formData.googleSheetDocumentUrl && (
+                <a
+                  href={formData.googleSheetDocumentUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex-1 sm:flex-none px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 active:scale-95 text-white text-xs font-extrabold rounded-xl shadow flex items-center justify-center gap-1.5 transition-all"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Google Sheet खोलें ↗</span>
+                </a>
+              )}
+
+              <button
+                type="button"
+                onClick={handleCreateTemplate}
+                disabled={isSyncing}
+                title="Google Sheet में सभी 6 प्रोजेक्ट टैब (Invoices, Ledger, Customers, Inventory, Vendors, VendorLedger) बनाएं"
+                className="flex-1 sm:flex-none px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:scale-95 disabled:opacity-50 text-white text-xs font-extrabold rounded-xl shadow flex items-center justify-center gap-1.5 transition-all cursor-pointer"
               >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Google Sheet खोलें ↗</span>
-              </a>
+                <span>📋 शीट टेम्पलेट बनाएं</span>
+              </button>
 
               <button
                 type="button"

@@ -20,6 +20,7 @@ export interface TwoWaySyncResult {
   updatedCustomers: number;
   updatedItems?: number;
   updatedVendors?: number;
+  sheetUrl?: string;
   message: string;
 }
 
@@ -113,20 +114,81 @@ export async function postToAppsScript(
 export const GOOGLE_APPS_SCRIPT_TEMPLATE = `/**
  * DEN Kirana POS - 100% Free Google Sheets Cloud Database (2-Way Multi-Device Sync)
  * 
- * Instructions for Jyoti General Store (2-Minute Setup):
- * 1. Open your master Google Sheet:
- *    https://docs.google.com/spreadsheets/d/1_RZUvzdgP4TUIVl0M0DyUTyyIgjkSmQ_nhlvgm781N0/edit
+ * Setup Instructions (2-Minute Setup):
+ * 1. Open your Google Sheet (or create a new one at https://sheets.new)
  * 2. Extensions (एक्सटेंशन) > Apps Script
  * 3. Delete existing code and paste this entire code
  * 4. Click Save (💾)
- * 5. (⚡ ONE-CLICK TEST): Select "setupAllTabsNow" from top dropdown and click Run (▶️)
- *    -> Check your Google Sheet! All 6 tabs will appear immediately!
+ * 5. (⚡ ONE-CLICK TEMPLATE): Select "setupAllTabsNow" from top dropdown and click Run (▶️)
+ *    -> All 6 project tabs + dashboard tab will be created with clean headers!
  * 6. Click Deploy > New deployment (or Manage deployments > New version)
  *    -> Select type: "Web app"
  *    -> Execute as: "Me"
  *    -> Who has access: "Anyone" (VERY IMPORTANT)
  * 7. Copy the Web App URL (ends with /exec) into DEN Settings on Laptop & Mobile!
  */
+
+var TEMPLATE_TABS = [
+  { name: 'Invoices', headers: ['तारीख व समय', 'बिल संख्या', 'ग्राहक का नाम', 'मोबाइल', 'उप-योग (₹)', 'छूट (₹)', 'कुल राशि (₹)', 'जमा राशि (₹)', 'उधार (₹)', 'भुगतान माध्यम', 'सामान विवरण', 'सामान डेटा (JSON)'] },
+  { name: 'Ledger', headers: ['तारीख व समय', 'ग्राहक का नाम', 'प्रकार (उधार/जमा)', 'राशि (₹)', 'माध्यम', 'बिल सं.', 'विवरण', 'शेष उधारी (₹)'] },
+  { name: 'Customers', headers: ['ग्राहक का नाम', 'मोबाइल नंबर', 'उधारी सीमा (₹)', 'वर्तमान बकाया (₹)', 'जोखिम स्थिति', 'पता / विवरण'] },
+  { name: 'Inventory', headers: ['सामान का नाम (हिंदी)', 'सामान का नाम (English)', 'श्रेणी', 'इकाई', 'बिक्री दर (₹)', 'खरीद दर (₹)', 'स्टॉक मात्रा', 'न्यूनतम स्टॉक चेतावनी', 'बारकोड', 'थोक सीमा', 'थोक दर (₹)', 'उपहार (मुफ्त)'] },
+  { name: 'Vendors', headers: ['सप्लायर का नाम', 'फर्म / एजेंसी का नाम', 'मोबाइल नंबर', 'श्रेणी', 'बकाया देना (₹)', 'कुल खरीद (₹)', 'कुल भुगतान (₹)', 'पता / विवरण'] },
+  { name: 'VendorLedger', headers: ['तारीख व समय', 'सप्लायर का नाम', 'लेनदेन प्रकार', 'कुल राशि (₹)', 'भुगतान (₹)', 'बाकी (₹)', 'बिल सं.', 'सामान विवरण', 'शेष बकाया (₹)'] }
+];
+
+function ensureTemplateSheets(ss) {
+  try {
+    if (ss.getName() === 'Untitled spreadsheet' || ss.getName() === 'बिना शीर्षक वाली स्प्रेडशीट') {
+      ss.setName('DEN Kirana Cloud Ledger');
+    }
+  } catch (e) {}
+
+  var sheets = {};
+  for (var i = 0; i < TEMPLATE_TABS.length; i++) {
+    var cfg = TEMPLATE_TABS[i];
+    sheets[cfg.name] = getOrCreateSheet(ss, cfg.name, cfg.headers);
+  }
+
+  try {
+    var homeSheet = ss.getSheetByName('मुख्य डैशबोर्ड') || ss.getSheetByName('Sheet1') || ss.getSheetByName('शीट1') || ss.insertSheet('मुख्य डैशबोर्ड', 0);
+    if (homeSheet) {
+      homeSheet.setName('मुख्य डैशबोर्ड');
+      var homeRows = [
+        ['🏪 DEN किराना POS एवं डिजिटल खाता बही (2-Way Live Sync Active)', ''],
+        ['', ''],
+        ['📌 आपकी दुकान का सारा रिकॉर्ड नीचे दिए गए 6 अलग-अलग टैब्स (Tabs) में सुरक्षित है:', ''],
+        ['1. 🧾 Invoices टैब:', 'दुकान के सभी बिक्री बिल, छूट, नकद व उधार राशि'],
+        ['2. 📒 Ledger टैब:', 'तारीख अनुसार ग्राहक उधारी (Debit) एवं जमा (Credit) का पूरा हिसाब'],
+        ['3. 👥 Customers टैब:', 'ग्राहकों के नाम, फोन, उधारी सीमा व वर्तमान कुल बकाया'],
+        ['4. 📦 Inventory टैब:', 'दुकान का सारा सामान, खरीद/बिक्री दर और मौजूदा स्टॉक'],
+        ['5. 🏭 Vendors टैब:', 'थोक सप्लायर, डीलर, फर्म नाम और उनका बकाया हिसाब'],
+        ['6. 🚚 VendorLedger टैब:', 'सप्लायर खरीद इनवर्ड बिल व भुगतान बहीखाता'],
+        ['', ''],
+        ['👉 मोबाइल, लैपटॉप या टैबलेट — सभी डिवाइस इसी गूगल शीट से 100% सिंक रहते हैं।', ''],
+        ['अंतिम सिंक समय:', new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })]
+      ];
+      homeSheet.clear();
+      homeSheet.getRange(1, 1, homeRows.length, 2).setValues(homeRows);
+    }
+  } catch (errH) {}
+
+  return sheets;
+}
+
+function resolveSpreadsheet(e, payload) {
+  var ss = null;
+  if (payload && payload.sheetId) {
+    try { ss = SpreadsheetApp.openById(payload.sheetId); } catch (err) {}
+  }
+  if (!ss && e && e.parameter && e.parameter.sheetId) {
+    try { ss = SpreadsheetApp.openById(e.parameter.sheetId); } catch (err) {}
+  }
+  if (!ss) {
+    try { ss = SpreadsheetApp.getActiveSpreadsheet(); } catch (err) {}
+  }
+  return ss;
+}
 
 function parseDateCell(val) {
   if (!val) return Date.now();
@@ -167,13 +229,19 @@ function doGet(e) {
     })).setMimeType(ContentService.MimeType.JSON);
   }
 
-  var ss = null;
-  try { ss = SpreadsheetApp.getActiveSpreadsheet(); } catch(err) {}
-  if (!ss && e && e.parameter && e.parameter.sheetId) {
-    try { ss = SpreadsheetApp.openById(e.parameter.sheetId); } catch(err) {}
-  }
-  if (!ss) {
-    try { ss = SpreadsheetApp.openById('1_RZUvzdgP4TUIVl0M0DyUTyyIgjkSmQ_nhlvgm781N0'); } catch(err) {}
+  var ss = resolveSpreadsheet(e, null);
+
+  if (action === 'SETUP_TEMPLATE') {
+    if (!ss) {
+      return ContentService.createTextOutput(JSON.stringify({ status: 'error', error: 'Spreadsheet not found' }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+    ensureTemplateSheets(ss);
+    return ContentService.createTextOutput(JSON.stringify({
+      status: 'success',
+      sheetUrl: ss.getUrl(),
+      message: 'Google Sheet template created successfully!'
+    })).setMimeType(ContentService.MimeType.JSON);
   }
 
   // ==========================================================
@@ -184,6 +252,7 @@ function doGet(e) {
       return ContentService.createTextOutput(JSON.stringify({ status: 'error', error: 'Spreadsheet not found' }))
         .setMimeType(ContentService.MimeType.JSON);
     }
+    ensureTemplateSheets(ss);
 
     // 1. Read Invoices
     var invoices = [];
@@ -376,6 +445,7 @@ function doGet(e) {
 
     return ContentService.createTextOutput(JSON.stringify({
       status: 'success',
+      sheetUrl: ss.getUrl(),
       invoices: cleanInvoices,
       ledgers: cleanLedgers,
       customers: customers,
@@ -415,16 +485,7 @@ function doPost(e) {
       payload = e.parameter;
     }
 
-    var ss = null;
-    if (payload.sheetId) {
-      try { ss = SpreadsheetApp.openById(payload.sheetId); } catch(err) {}
-    }
-    if (!ss) {
-      try { ss = SpreadsheetApp.getActiveSpreadsheet(); } catch(err) {}
-    }
-    if (!ss) {
-      try { ss = SpreadsheetApp.openById('1_RZUvzdgP4TUIVl0M0DyUTyyIgjkSmQ_nhlvgm781N0'); } catch(err) {}
-    }
+    var ss = resolveSpreadsheet(e, payload);
     if (!ss) {
       return ContentService.createTextOutput(JSON.stringify({
         status: 'error',
@@ -432,37 +493,22 @@ function doPost(e) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    // 1. GUARANTEE ALL TABS EXIST
-    var sheetInvoices = getOrCreateSheet(ss, 'Invoices', ['तारीख व समय', 'बिल संख्या', 'ग्राहक का नाम', 'मोबाइल', 'उप-योग (₹)', 'छूट (₹)', 'कुल राशि (₹)', 'जमा राशि (₹)', 'उधार (₹)', 'भुगतान माध्यम', 'सामान विवरण', 'सामान डेटा (JSON)']);
-    var sheetLedger = getOrCreateSheet(ss, 'Ledger', ['तारीख व समय', 'ग्राहक का नाम', 'प्रकार (उधार/जमा)', 'राशि (₹)', 'माध्यम', 'बिल सं.', 'विवरण', 'शेष उधारी (₹)']);
-    var sheetCust = getOrCreateSheet(ss, 'Customers', ['ग्राहक का नाम', 'मोबाइल नंबर', 'उधारी सीमा (₹)', 'वर्तमान बकाया (₹)', 'जोखिम स्थिति', 'पता / विवरण']);
-    var sheetItems = getOrCreateSheet(ss, 'Inventory', ['सामान का नाम (हिंदी)', 'सामान का नाम (English)', 'श्रेणी', 'इकाई', 'बिक्री दर (₹)', 'खरीद दर (₹)', 'स्टॉक मात्रा', 'न्यूनतम स्टॉक चेतावनी', 'बारकोड', 'थोक सीमा', 'थोक दर (₹)', 'उपहार (मुफ्त)']);
-    var sheetVendors = getOrCreateSheet(ss, 'Vendors', ['सप्लायर का नाम', 'फर्म / एजेंसी का नाम', 'मोबाइल नंबर', 'श्रेणी', 'बकाया देना (₹)', 'कुल खरीद (₹)', 'कुल भुगतान (₹)', 'पता / विवरण']);
-    var sheetVL = getOrCreateSheet(ss, 'VendorLedger', ['तारीख व समय', 'सप्लायर का नाम', 'लेनदेन प्रकार', 'कुल राशि (₹)', 'भुगतान (₹)', 'बाकी (₹)', 'बिल सं.', 'सामान विवरण', 'शेष बकाया (₹)']);
+    // 1. GUARANTEE ALL TEMPLATE TABS & DASHBOARD EXIST
+    var sheets = ensureTemplateSheets(ss);
+    var sheetInvoices = sheets['Invoices'];
+    var sheetLedger = sheets['Ledger'];
+    var sheetCust = sheets['Customers'];
+    var sheetItems = sheets['Inventory'];
+    var sheetVendors = sheets['Vendors'];
+    var sheetVL = sheets['VendorLedger'];
 
-    // 2. DASHBOARD / HOME TAB
-    try {
-      var homeSheet = ss.getSheetByName('मुख्य डैशबोर्ड') || ss.getSheetByName('Sheet1') || ss.getSheetByName('शीट1');
-      if (homeSheet) {
-        homeSheet.setName('मुख्य डैशबोर्ड');
-        var homeRows = [
-          ['🏪 DEN किराना POS एवं डिजिटल खाता बही (2-Way Live Sync Active)', ''],
-          ['', ''],
-          ['📌 आपकी दुकान का सारा रिकॉर्ड नीचे दिए गए 6 अलग-अलग टैब्स (Tabs) में सुरक्षित है:', ''],
-          ['1. 🧾 Invoices टैब:', 'दुकान के सभी बिक्री बिल, छूट, नकद व उधार राशि'],
-          ['2. 📒 Ledger टैब:', 'तारीख अनुसार ग्राहक उधारी (Debit) एवं जमा (Credit) का पूरा हिसाब'],
-          ['3. 👥 Customers टैब:', 'ग्राहकों के नाम, फोन, उधारी सीमा व वर्तमान कुल बकाया'],
-          ['4. 📦 Inventory टैब:', 'दुकान का सारा सामान, खरीद/बिक्री दर और मौजूदा स्टॉक'],
-          ['5. 🏭 Vendors टैब:', 'थोक सप्लायर, डीलर, फर्म नाम और उनका बकाया हिसाब'],
-          ['6. 🚚 VendorLedger टैब:', 'सप्लायर खरीद इनवर्ड बिल व भुगतान बहीखाता'],
-          ['', ''],
-          ['👉 मोबाइल, लैपटॉप या टैबलेट — सभी डिवाइस इसी गूगल शीट से 100% सिंक रहते हैं।', ''],
-          ['अंतिम सिंक समय:', new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })]
-        ];
-        homeSheet.clear();
-        homeSheet.getRange(1, 1, homeRows.length, 2).setValues(homeRows);
-      }
-    } catch(errH) {}
+    if (payload.action === 'SETUP_TEMPLATE') {
+      return ContentService.createTextOutput(JSON.stringify({
+        status: 'success',
+        sheetUrl: ss.getUrl(),
+        message: 'Google Sheet template created with all 6 tabs!'
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
 
     // DEDUPLICATE ALL ACTION
     if (payload.action === 'DEDUPLICATE_ALL' || payload.action === 'CLEAN_DUPLICATES') {
@@ -657,17 +703,6 @@ function doPost(e) {
         sheetVL.getRange(sheetVL.getLastRow() + 1, 1, vlRowsToAppend.length, 9).setValues(vlRowsToAppend);
       }
     }
-          vl.paidAmount || 0,
-          vl.dueAmount || 0,
-          vl.billNumber || '',
-          vl.description || '',
-          vl.runningBalance || 0
-        ]);
-      });
-      if (vlRows.length > 0) {
-        sheetVL.getRange(sheetVL.getLastRow() + 1, 1, vlRows.length, 9).setValues(vlRows);
-      }
-    }
 
     // 9. DELETE ITEM ACTION
     if (payload.action === 'DELETE_ITEM' && (payload.barcode || payload.nameHi || payload.nameEn)) {
@@ -753,10 +788,7 @@ function doPost(e) {
  */
 function cleanupDuplicatesNow(ss) {
   if (!ss) {
-    try { ss = SpreadsheetApp.getActiveSpreadsheet(); } catch(err) {}
-  }
-  if (!ss) {
-    try { ss = SpreadsheetApp.openById('1_RZUvzdgP4TUIVl0M0DyUTyyIgjkSmQ_nhlvgm781N0'); } catch(err) {}
+    ss = resolveSpreadsheet(null, null);
   }
   if (!ss) return;
 
@@ -826,87 +858,13 @@ function cleanupDuplicatesNow(ss) {
 }
 
 /**
- * ⚡ ONE-CLICK SETUP FUNCTION
+ * ⚡ ONE-CLICK SETUP FUNCTION (Creates clean template tabs & headers without demo data)
  */
 function setupAllTabsNow() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  if (!ss) {
-    try { ss = SpreadsheetApp.openById('1_RZUvzdgP4TUIVl0M0DyUTyyIgjkSmQ_nhlvgm781N0'); } catch(err) {}
-  }
+  var ss = resolveSpreadsheet(null, null);
   if (!ss) return;
-
-  try {
-    if (ss.getName() === 'Untitled spreadsheet' || ss.getName() === 'बिना शीर्षक वाली स्प्रेडशीट') {
-      ss.setName('DEN किराना स्टोर बहीखाता (DEN Kirana Cloud Ledger)');
-    }
-  } catch(e) {}
-
-  // 1. Invoices tab
-  var inv = getOrCreateSheet(ss, 'Invoices', ['तारीख व समय', 'बिल संख्या', 'ग्राहक का नाम', 'मोबाइल', 'उप-योग (₹)', 'छूट (₹)', 'कुल राशि (₹)', 'जमा राशि (₹)', 'उधार (₹)', 'भुगतान माध्यम', 'सामान विवरण', 'सामान डेटा (JSON)']);
-  if (inv.getLastRow() <= 1) {
-    inv.appendRow([new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }), 'MJ/SL/671', 'रमेश कुमार (वर्मा जी)', '9826011223', 1250, 0, 1250, 500, 750, 'SPLIT', 'अरहर दाल (1 KG @ ₹160), फॉर्च्यून तेल (1 LTR @ ₹155)', '[]']);
-    inv.appendRow([new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }), 'MJ/SL/672', 'सोनू शर्मा (पंडित जी)', '9893044556', 2200, 50, 2150, 0, 2150, 'CREDIT', 'अमुल शुद्ध घी (1 LTR @ ₹650), आटा 10KG (1 PKT @ ₹420)', '[]']);
-  }
-
-  // 2. Ledger tab
-  var led = getOrCreateSheet(ss, 'Ledger', ['तारीख व समय', 'ग्राहक का नाम', 'प्रकार (उधार/जमा)', 'राशि (₹)', 'माध्यम', 'बिल सं.', 'विवरण', 'शेष उधारी (₹)']);
-  if (led.getLastRow() <= 1) {
-    led.appendRow([new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }), 'रमेश कुमार (वर्मा जी)', 'उधार (DEBIT)', 750, 'BILL', 'MJ/SL/671', 'बिल #MJ/SL/671 का उधार', 750]);
-    led.appendRow([new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }), 'सोनू शर्मा (पंडित जी)', 'उधार (DEBIT)', 2150, 'BILL', 'MJ/SL/672', 'राशन का उधार', 2150]);
-    led.appendRow([new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }), 'सोनू शर्मा (पंडित जी)', 'जमा (CREDIT)', 500, 'CASH', '', 'दुकान पर नकद जमा किया', 1650]);
-  }
-
-  // 3. Customers tab
-  var cust = getOrCreateSheet(ss, 'Customers', ['ग्राहक का नाम', 'मोबाइल नंबर', 'उधारी सीमा (₹)', 'वर्तमान बकाया (₹)', 'जोखिम स्थिति', 'पता / विवरण']);
-  if (cust.getLastRow() <= 1) {
-    cust.appendRow(['रमेश कुमार (वर्मा जी)', '9826011223', 3000, 750, 'SAFE 🟢', 'गली नंबर 3, शक्ति नगर']);
-    cust.appendRow(['सोनू शर्मा (पंडित जी)', '9893044556', 2000, 1650, 'WARNING 🟡', 'मकान नं. 45, मंदिर के पीछे']);
-    cust.appendRow(['विक्रम यादव (ठेकेदार)', '9752099881', 2500, 3200, 'DANGER 🔴', 'यादव मोहल्ला, वार्ड 12']);
-    cust.appendRow(['सुनील गुप्ता (दुकान वाले)', '9425077112', 5000, 2100, 'SAFE 🟢', 'स्टेशन रोड']);
-  }
-
-  // 4. Inventory tab
-  var items = getOrCreateSheet(ss, 'Inventory', ['सामान का नाम (हिंदी)', 'सामान का नाम (English)', 'श्रेणी', 'इकाई', 'बिक्री दर (₹)', 'खरीद दर (₹)', 'स्टॉक मात्रा', 'न्यूनतम स्टॉक चेतावनी', 'बारकोड', 'थोक सीमा', 'थोक दर (₹)', 'उपहार (मुफ्त)']);
-  if (items.getLastRow() <= 1) {
-    items.appendRow(['अरहर / तूर दाल (प्रीमियम)', 'Toor Dal (Arhar)', 'dal_pulses', 'KG', 160, 142, 50, 10, '8901001', 5, 145, 'नहीं']);
-    items.appendRow(['फॉर्च्यून सरसों तेल (1 लीटर)', 'Fortune Mustard Oil 1L', 'oil_ghee', 'PACKET', 155, 138, 45, 10, '8906007', '', '', 'नहीं']);
-    items.appendRow(['आशीर्वाद चक्की आटा (10 किग्रा)', 'Aashirvaad Atta 10kg', 'flour_grains', 'PACKET', 420, 385, 18, 4, '8901030', '', '', 'नहीं']);
-    items.appendRow(['अमूल शुद्ध देशी घी (1 लीटर)', 'Amul Pure Ghee 1L', 'oil_ghee', 'PIECE', 650, 590, 12, 3, '8901262', '', '', 'नहीं']);
-    items.appendRow(['टाटा नमक (1 किग्रा)', 'Tata Salt 1kg', 'spices_masala', 'PACKET', 28, 24, 80, 15, '8901058', '', '', 'नहीं']);
-  }
-
-  // 5. Vendors tab
-  var ven = getOrCreateSheet(ss, 'Vendors', ['सप्लायर का नाम', 'फर्म / एजेंसी का नाम', 'मोबाइल नंबर', 'श्रेणी', 'बकाया देना (₹)', 'कुल खरीद (₹)', 'कुल भुगतान (₹)', 'पता / विवरण']);
-  if (ven.getLastRow() <= 1) {
-    ven.appendRow(['श्री राम ट्रेडिंग कंपनी', 'श्री राम दाल, चीनी व अनाज सप्लायर', '9826112244', 'दाल, चीनी, अनाज', 3200, 15400, 12200, 'दुकान नं. 12, नई अनाज मंडी, मेघपुर']);
-    ven.appendRow(['अग्रवाल ऑयल्स डिपो', 'फॉर्च्यून व अमूल डिस्ट्रीब्यूटर', '9893556677', 'तेल व घी', 1550, 18500, 16950, 'स्टेशन रोड, मेघपुर']);
-    ven.appendRow(['गुप्ता किराना एजेंसी', 'गुप्ता ब्रदर्स एफएमसीजी', '9425889900', 'मसाले, सर्फ, साबुन, बिस्कुट', 0, 8200, 8200, 'मेन मार्केट, मेघपुर']);
-  }
-
-  // 6. VendorLedger tab
-  var vl = getOrCreateSheet(ss, 'VendorLedger', ['तारीख व समय', 'सप्लायर का नाम', 'लेनदेन प्रकार', 'कुल राशि (₹)', 'भुगतान (₹)', 'बाकी (₹)', 'बिल सं.', 'सामान विवरण', 'शेष बकाया (₹)']);
-  if (vl.getLastRow() <= 1) {
-    vl.appendRow([new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }), 'श्री राम ट्रेडिंग कंपनी', 'माल खरीदा (PURCHASE)', 15400, 12200, 3200, 'SR/2026/104', 'अरहर दाल 100KG, चीनी 200KG', 3200]);
-    vl.appendRow([new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }), 'अग्रवाल ऑयल्स डिपो', 'माल खरीदा (PURCHASE)', 18500, 16950, 1550, 'AG-998', 'सरसों तेल 5 पेटी, अमूल घी 2 पेटी', 1550]);
-  }
-
-  // 7. Dashboard Home
-  var home = getOrCreateSheet(ss, 'मुख्य डैशबोर्ड');
-  home.clear();
-  home.appendRow(['🏪 DEN किराना POS एवं डिजिटल खाता बही (2-Way Live Sync Active)']);
-  home.appendRow(['']);
-  home.appendRow(['📌 आपकी दुकान का सारा रिकॉर्ड नीचे दिए गए 6 अलग-अलग टैब्स (Tabs) में सुरक्षित है:']);
-  home.appendRow(['1. 🧾 Invoices टैब:', 'दुकान के सभी बिक्री बिल, छूट व नकद/उधार राशि']);
-  home.appendRow(['2. 📒 Ledger टैब:', 'तारीख अनुसार ग्राहक उधारी (Debit) एवं जमा (Credit) का हिसाब']);
-  home.appendRow(['3. 👥 Customers टैब:', 'ग्राहकों के नाम, फोन, उधारी सीमा व वर्तमान कुल बकाया']);
-  home.appendRow(['4. 📦 Inventory टैब:', 'दुकान का सारा सामान, खरीद/बिक्री दर और मौजूदा स्टॉक']);
-  home.appendRow(['5. 🏭 Vendors टैब:', 'सप्लायर / महाजन, फर्म नाम, और उनको कितना देना बाकी है']);
-  home.appendRow(['6. 🚚 VendorLedger टैब:', 'सप्लायर खरीद इनवर्ड बिल व भुगतान बहीखाता']);
-  home.appendRow(['']);
-  home.appendRow(['👉 डेटा देखने के लिए नीचे दिए टैब्स [ Invoices ] [ Ledger ] [ Customers ] [ Inventory ] [ Vendors ] [ VendorLedger ] पर क्लिक करें!']);
-  home.appendRow(['अंतिम सिंक समय:', new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })]);
-
-  Logger.log('Success! All 6 tabs created and filled.');
+  ensureTemplateSheets(ss);
+  Logger.log('Success! Clean Google Sheet template created with all 6 tabs.');
 }
 `;
 
@@ -1041,6 +999,7 @@ export async function pullFromGoogleSheets(
   updatedCustomers: number;
   updatedItems: number;
   updatedVendors: number;
+  sheetUrl?: string;
   message: string;
 }> {
   const check = validateWebhookUrl(webhookUrl);
@@ -1528,6 +1487,7 @@ export async function pullFromGoogleSheets(
       updatedCustomers: updatedCustomersCount,
       updatedItems: updatedItemsCount,
       updatedVendors: updatedVendorsCount,
+      sheetUrl: typeof data.sheetUrl === 'string' && data.sheetUrl ? data.sheetUrl : undefined,
       message: (newInvoicesCount > 0 || updatedCustomersCount > 0 || updatedItemsCount > 0 || updatedVendorsCount > 0)
         ? `📥 Google Sheets से ${newInvoicesCount} नए बिल, ${updatedCustomersCount} ग्राहक, ${updatedItemsCount} सामान, व ${updatedVendorsCount} सप्लायर सिंक हुए!`
         : 'Google Sheets के साथ सभी बिल व सामान पहले से सिंक हैं।'
@@ -1607,8 +1567,57 @@ export async function syncTwoWay(
     updatedCustomers: pullRes.updatedCustomers,
     updatedItems: pullRes.updatedItems,
     updatedVendors: pullRes.updatedVendors,
+    sheetUrl: pullRes.sheetUrl,
     message: finalMsg
   };
+}
+
+/**
+ * Creates all 6 template tabs + dashboard tab in the connected Google Sheet (headers only).
+ */
+export async function setupGoogleSheetTemplate(
+  webhookUrl: string,
+  sheetDocumentUrl?: string
+): Promise<{ success: boolean; message: string; sheetUrl?: string }> {
+  const check = validateWebhookUrl(webhookUrl);
+  if (!check.valid) {
+    return { success: false, message: check.error || 'अमान्य Webhook URL' };
+  }
+
+  try {
+    const sheetId = extractSheetId(sheetDocumentUrl) || '';
+    const getUrl = `${webhookUrl.trim()}${webhookUrl.includes('?') ? '&' : '?'}action=SETUP_TEMPLATE&sheetId=${encodeURIComponent(sheetId)}&_t=${Date.now()}`;
+    const resp = await fetchWithTimeout(getUrl, {}, 12000);
+    if (resp.ok) {
+      const data = await resp.json().catch(() => null);
+      if (data && data.status === 'success') {
+        return {
+          success: true,
+          sheetUrl: typeof data.sheetUrl === 'string' && data.sheetUrl ? data.sheetUrl : undefined,
+          message: '✅ Google Sheet टेम्पलेट (सभी 6 टैब + डैशबोर्ड) तैयार हो गया!'
+        };
+      }
+    }
+
+    // Fallback to POST for deployments that create tabs inside doPost
+    const ok = await postToAppsScript(
+      webhookUrl,
+      { action: 'SETUP_TEMPLATE', sheetId: extractSheetId(sheetDocumentUrl), timestamp: Date.now() },
+      12000
+    );
+    if (!ok) {
+      throw new Error('Google Sheet टेम्पलेट बनाने में विफल');
+    }
+    return {
+      success: true,
+      message: '✅ Google Sheet टेम्पलेट अनुरोध भेज दिया गया है! अपनी Google Sheet जांचें।'
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      message: err?.message || 'Google Sheet टेम्पलेट बनाने में त्रुटि आई'
+    };
+  }
 }
 
 /**
@@ -1618,7 +1627,7 @@ export async function syncTwoWay(
 export async function forceCloudResetFromGoogleSheets(
   webhookUrl: string,
   sheetDocumentUrl?: string
-): Promise<{ success: boolean; message: string }> {
+): Promise<{ success: boolean; message: string; sheetUrl?: string }> {
   try {
     // 1. Wipe local stores to eliminate old fake sample items / customers / vendors
     await db.items.clear();
@@ -1636,6 +1645,7 @@ export async function forceCloudResetFromGoogleSheets(
 
     return {
       success: true,
+      sheetUrl: pullRes.sheetUrl,
       message: `✅ गूगल शीट से लाइव डेटा लोड हुआ! (${pullRes.updatedItems || 0} सामान, ${pullRes.updatedCustomers || 0} ग्राहक, ${pullRes.updatedVendors || 0} सप्लायर, ${pullRes.newInvoices || 0} बिल)`
     };
   } catch (err: any) {

@@ -184,8 +184,8 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
                     />
                   ) : (
                     <div className="w-full h-full bg-amber-100/60 rounded flex flex-col items-center justify-center text-[#996d2e]">
-                      <span className="text-[10px] font-black uppercase tracking-tight">M/S JYOTI</span>
-                      <span className="text-[8px] font-bold uppercase mt-0.5 text-[#b48a44]">GEN STORE</span>
+                      <span className="text-[10px] font-black uppercase tracking-tight">DEN POS</span>
+                      <span className="text-[8px] font-bold uppercase mt-0.5 text-[#b48a44]">KIRANA STORE</span>
                     </div>
                   )}
                 </div>
@@ -193,19 +193,25 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
                 {/* Shop Center Info */}
                 <div className="flex-1 text-center sm:text-left sm:px-3 space-y-0.5">
                   <h1 className="text-base sm:text-xl font-black text-slate-900 tracking-tight uppercase">
-                    {settings.shopName || 'M/S JYOTI GENERAL STORE'}
+                    {settings.shopName || 'DEN KIRANA STORE'}
                   </h1>
-                  <div className="text-[11px] font-extrabold text-slate-700 tracking-wide">
-                    GSTIN {settings.gstin || '10AOGPC3358B2ZR'}
-                  </div>
-                  <div className="text-[10px] text-slate-600 flex flex-wrap items-center justify-center sm:justify-start gap-x-2">
-                    <span>📞 {settings.mobile || '9931300369'}</span>
-                    <span>•</span>
-                    <span>✉️ {settings.email || 'jyotigeneralstore11@gmail.com'}</span>
-                  </div>
-                  <div className="text-[10px] text-slate-600 leading-snug">
-                    📍 {settings.address || 'महावीर स्थान मेघपुर दीप मार्केट, मेघपुर बड़ा सुरसंड पश्चिमी, Bihar, 843331'}
-                  </div>
+                  {settings.gstin && (
+                    <div className="text-[11px] font-extrabold text-slate-700 tracking-wide">
+                      GSTIN {settings.gstin}
+                    </div>
+                  )}
+                  {(settings.mobile || settings.email) && (
+                    <div className="text-[10px] text-slate-600 flex flex-wrap items-center justify-center sm:justify-start gap-x-2">
+                      {settings.mobile && <span>📞 {settings.mobile}</span>}
+                      {settings.mobile && settings.email && <span>•</span>}
+                      {settings.email && <span>✉️ {settings.email}</span>}
+                    </div>
+                  )}
+                  {settings.address && (
+                    <div className="text-[10px] text-slate-600 leading-snug">
+                      📍 {settings.address}
+                    </div>
+                  )}
                 </div>
 
                 {/* Right Badge: BILL OF SUPPLY vs PURCHASE BILL */}
@@ -280,17 +286,23 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
                         BILL TO (BUYER):
                       </span>
                       <div className="font-black text-sm text-slate-950">
-                        {settings.shopName || 'M/S JYOTI GENERAL STORE'}
+                        {settings.shopName || 'DEN KIRANA STORE'}
                       </div>
-                      <div className="text-slate-600 text-[11px]">
-                        GSTIN: <span className="font-bold text-slate-900">{settings.gstin || '10AOGPC3358B2ZR'}</span>
-                      </div>
-                      <div className="text-slate-600 text-[11px]">
-                        📞 {settings.mobile || '9931300369'}
-                      </div>
-                      <div className="text-slate-500 text-[11px]">
-                        {settings.address || 'Bihar, India'}
-                      </div>
+                      {settings.gstin && (
+                        <div className="text-slate-600 text-[11px]">
+                          GSTIN: <span className="font-bold text-slate-900">{settings.gstin}</span>
+                        </div>
+                      )}
+                      {settings.mobile && (
+                        <div className="text-slate-600 text-[11px]">
+                          📞 {settings.mobile}
+                        </div>
+                      )}
+                      {settings.address && (
+                        <div className="text-slate-500 text-[11px]">
+                          {settings.address}
+                        </div>
+                      )}
                     </div>
                   </>
                 ) : (
@@ -409,12 +421,16 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
                       {isPurchase ? (
                         <>
                           <li>All purchased goods received in good condition and stock updated in inventory.</li>
-                          <li>All disputes are subject to Sursand jurisdiction only.</li>
+                          {settings.placeOfSupply && (
+                            <li>All disputes are subject to {settings.placeOfSupply} jurisdiction only.</li>
+                          )}
                         </>
                       ) : (
                         <>
                           <li>Goods once sold will not be taken back or exchanged.</li>
-                          <li>All disputes are subject to Sursand jurisdiction only.</li>
+                          {settings.placeOfSupply && (
+                            <li>All disputes are subject to {settings.placeOfSupply} jurisdiction only.</li>
+                          )}
                         </>
                       )}
                     </ol>
@@ -491,13 +507,13 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
                   <div className="pt-4 text-right">
                     <div className="inline-block text-center min-w-[150px]">
                       <div className="font-serif italic text-slate-600 text-sm tracking-wide select-none">
-                        Jyoti Gen Store
+                        {settings.ownerName || settings.shopName || 'DEN POS'}
                       </div>
                       <div className="border-t border-slate-400 mt-1 pt-1 text-[10px] font-black uppercase text-slate-900 tracking-wider">
                         AUTHORIZED SIGNATURE
                       </div>
                       <div className="text-[9px] text-slate-500 font-semibold">
-                        For {settings.shopName || 'M/S JYOTI GENERAL STORE'}
+                        For {settings.shopName || 'DEN KIRANA STORE'}
                       </div>
                     </div>
                   </div>
@@ -506,8 +522,8 @@ export const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
 
               {/* Footer Note */}
               <div className="border-t border-[#b48a44]/30 pt-2 flex items-center justify-between text-[9px] text-slate-400">
-                <span>Invoice created using myBillBook</span>
-                <span>GST Compliant • Sursand, Bihar</span>
+                <span>Invoice created using DEN POS</span>
+                <span>{settings.placeOfSupply || 'India'}</span>
               </div>
             </div>
           </div>

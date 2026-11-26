@@ -1,8 +1,8 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import type { ShopSettings } from '../types';
-import { initialSettings, initializeDatabaseIfEmpty, DEFAULT_GOOGLE_SHEETS_URL, DEFAULT_GOOGLE_SHEET_DOCUMENT_URL } from '../db/seedData';
+import { initialSettings, initializeDatabaseIfEmpty, DEFAULT_GOOGLE_SHEETS_URL, DEFAULT_GOOGLE_SHEET_DOCUMENT_URL, LEGACY_JYOTI_SCRIPT_ID, LEGACY_JYOTI_SHEET_ID } from '../db/seedData';
 import { db } from '../db';
-import { syncTwoWay, syncPendingToGoogleSheets, syncFullDatabaseToGoogleSheets, forceCloudResetFromGoogleSheets } from '../utils/googleSheetsSync';
+import { syncTwoWay, syncPendingToGoogleSheets, syncFullDatabaseToGoogleSheets, forceCloudResetFromGoogleSheets, setupGoogleSheetTemplate } from '../utils/googleSheetsSync';
 
 interface SettingsContextType {
   settings: ShopSettings;
@@ -12,6 +12,7 @@ interface SettingsContextType {
   syncNow: () => Promise<string>;
   syncFullNow: () => Promise<string>;
   forceResetFromCloud: () => Promise<string>;
+  createSheetTemplate: () => Promise<string>;
   triggerSilentSync: () => void;
 }
 
@@ -34,9 +35,20 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (inFlightSyncRef.current || !url || !navigator.onLine) return;
     
     inFlightSyncRef.current = syncTwoWay(url, sheetDocUrl)
-      .then((res) => {
+      .then(async (res) => {
         if (res && res.success) {
-          setSettings((prev) => ({ ...prev, lastSyncedAt: Date.now() }));
+          const patch: Partial<ShopSettings> = { lastSyncedAt: Date.now() };
+          if (res.sheetUrl && !settingsRef.current.googleSheetDocumentUrl) {
+            patch.googleSheetDocumentUrl = res.sheetUrl;
+          }
+          setSettings((prev) => {
+            const next = { ...prev, ...patch };
+            settingsRef.current = next;
+            return next;
+          });
+          if (patch.googleSheetDocumentUrl) {
+            await db.settings.put({ key: 'shop_settings', value: settingsRef.current });
+          }
         }
         return res;
       })
@@ -73,28 +85,24 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       let effective: ShopSettings = { ...initialSettings };
       if (record && record.value) {
         effective = { ...initialSettings, ...record.value };
-        if (!effective.email || effective.address === 'Deep Market, Meghpur') {
-          effective.shopName = 'M/S JYOTI GENERAL STORE';
-          effective.email = 'jyotigeneralstore11@gmail.com';
-          effective.address = 'महावीर स्थान मेघपुर दीप मार्केट, मेघपुर बड़ा सुरसंड पश्चिमी, Bihar, 843331';
-          effective.gstin = '10AOGPC3358B2ZR';
-          effective.placeOfSupply = 'Bihar';
-          await db.settings.put({ key: 'shop_settings', value: effective });
-        }
       }
 
       // Always guarantee autoSync is enabled
       effective.autoSync = true;
 
-      // Ensure default Google Sheet document URL is set to the master sheet with gid=1348342111
-      if (!effective.googleSheetDocumentUrl || effective.googleSheetDocumentUrl.includes('sheets.google.com') || !effective.googleSheetDocumentUrl.includes('1348342111')) {
+      let settingsDirty = false;
+      if (effective.googleSheetDocumentUrl?.includes(LEGACY_JYOTI_SHEET_ID)) {
         effective.googleSheetDocumentUrl = DEFAULT_GOOGLE_SHEET_DOCUMENT_URL;
-        await db.settings.put({ key: 'shop_settings', value: effective });
+        settingsDirty = true;
       }
 
-      // Ensure active Google Apps Script Web App URL is set
-      if (!effective.googleSheetsUrl || !effective.googleSheetsUrl.includes('AKfycbzPkVZvXdW3')) {
+      // Ensure active Google Apps Script Web App URL is set (migrate away from legacy hardcoded URL)
+      if (!effective.googleSheetsUrl || effective.googleSheetsUrl.includes(LEGACY_JYOTI_SCRIPT_ID)) {
         effective.googleSheetsUrl = DEFAULT_GOOGLE_SHEETS_URL;
+        settingsDirty = true;
+      }
+
+      if (settingsDirty) {
         await db.settings.put({ key: 'shop_settings', value: effective });
       }
 
@@ -185,7 +193,11 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const res = await syncTwoWay(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
       if (res && res.success) {
-        await updateSettings({ lastSyncedAt: Date.now() });
+        const patch: Partial<ShopSettings> = { lastSyncedAt: Date.now() };
+        if (res.sheetUrl && !settings.googleSheetDocumentUrl) {
+          patch.googleSheetDocumentUrl = res.sheetUrl;
+        }
+        await updateSettings(patch);
       }
       return (res && res.message) || '✅ सिंक पूर्ण!';
     } catch (e: any) {
@@ -225,7 +237,11 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const res = await forceCloudResetFromGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
       if (res.success) {
-        await updateSettings({ lastSyncedAt: Date.now() });
+        const patch: Partial<ShopSettings> = { lastSyncedAt: Date.now() };
+        if (res.sheetUrl && !settings.googleSheetDocumentUrl) {
+          patch.googleSheetDocumentUrl = res.sheetUrl;
+        }
+        await updateSettings(patch);
       }
       return res.message;
     } catch (e: any) {
@@ -236,8 +252,32 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   };
 
+  const createSheetTemplate = async (): Promise<string> => {
+    if (!settings.googleSheetsUrl) {
+      return 'कृपया पहले सेटिंग्स में Google Sheets URL दर्ज करें';
+    }
+    setIsSyncing(true);
+    isSyncingRef.current = true;
+    try {
+      const res = await setupGoogleSheetTemplate(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
+      if (res.success) {
+        const patch: Partial<ShopSettings> = { lastSyncedAt: Date.now() };
+        if (res.sheetUrl && !settings.googleSheetDocumentUrl) {
+          patch.googleSheetDocumentUrl = res.sheetUrl;
+        }
+        await updateSettings(patch);
+      }
+      return res.message;
+    } catch (e: any) {
+      return e?.message || 'टेम्पलेट बनाने में विफल';
+    } finally {
+      isSyncingRef.current = false;
+      setIsSyncing(false);
+    }
+  };
+
   return (
-    <SettingsContext.Provider value={{ settings, updateSettings, isOnline, isSyncing, syncNow, syncFullNow, forceResetFromCloud, triggerSilentSync }}>
+    <SettingsContext.Provider value={{ settings, updateSettings, isOnline, isSyncing, syncNow, syncFullNow, forceResetFromCloud, createSheetTemplate, triggerSilentSync }}>
       {children}
     </SettingsContext.Provider>
   );

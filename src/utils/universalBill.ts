@@ -181,24 +181,18 @@ export function getUniversalBillBodyHtml(
         <div style="display: flex; justify-content: space-between; align-items: flex-start; padding-bottom: 12px; border-bottom: 1px solid rgba(180, 138, 68, 0.4); gap: 12px;">
           <!-- Shop Monogram Logo -->
           <div style="width: 70px; height: 70px; border: 1.5px solid #b48a44; padding: 3px; border-radius: 4px; text-align: center; background: #fffdf8; display: flex; flex-direction: column; align-items: center; justify-content: center; shrink-0: 0;">
-            <div style="font-weight: 900; font-size: 11px; color: #996d2e; line-height: 1.2;">M/S JYOTI</div>
-            <div style="font-size: 8px; font-weight: 700; color: #b48a44; text-transform: uppercase;">GEN STORE</div>
+            <div style="font-weight: 900; font-size: 11px; color: #996d2e; line-height: 1.2;">DEN POS</div>
+            <div style="font-size: 8px; font-weight: 700; color: #b48a44; text-transform: uppercase;">KIRANA STORE</div>
           </div>
 
           <!-- Shop Center Info -->
           <div style="flex: 1; padding: 0 10px; text-align: left;">
             <h1 style="margin: 0; font-size: 17px; font-weight: 900; text-transform: uppercase; color: #0f172a; letter-spacing: -0.2px;">
-              ${shop.shopName || 'M/S JYOTI GENERAL STORE'}
+              ${shop.shopName || 'DEN KIRANA STORE'}
             </h1>
-            <div style="font-size: 11px; font-weight: 800; color: #334155; margin-top: 2px;">
-              GSTIN ${shop.gstin || '10AOGPC3358B2ZR'}
-            </div>
-            <div style="font-size: 10px; color: #475569; margin-top: 2px;">
-              📞 ${shop.mobile || '9931300369'} • ✉️ ${shop.email || 'jyotigeneralstore11@gmail.com'}
-            </div>
-            <div style="font-size: 10px; color: #475569; margin-top: 2px; line-height: 1.3;">
-              📍 ${shop.address || 'महावीर स्थान मेघपुर दीप मार्केट, मेघपुर बड़ा सुरसंड पश्चिमी, Bihar, 843331'}
-            </div>
+            ${shop.gstin ? `<div style="font-size: 11px; font-weight: 800; color: #334155; margin-top: 2px;">GSTIN ${shop.gstin}</div>` : ''}
+            ${(shop.mobile || shop.email) ? `<div style="font-size: 10px; color: #475569; margin-top: 2px;">${[shop.mobile ? '📞 ' + shop.mobile : '', shop.email ? '✉️ ' + shop.email : ''].filter(Boolean).join(' • ')}</div>` : ''}
+            ${shop.address ? `<div style="font-size: 10px; color: #475569; margin-top: 2px; line-height: 1.3;">📍 ${shop.address}</div>` : ''}
           </div>
 
           <!-- Right Badge: BILL OF SUPPLY vs PURCHASE BILL -->
@@ -263,14 +257,10 @@ export function getUniversalBillBodyHtml(
                 BILL TO (BUYER):
               </div>
               <div style="font-size: 13px; font-weight: 900; color: #0f172a; margin-top: 1px;">
-                ${shop.shopName || 'M/S JYOTI GENERAL STORE'}
+                ${shop.shopName || 'DEN KIRANA STORE'}
               </div>
-              <div style="color: #475569; margin-top: 1px; font-size: 10px;">
-                GSTIN: <b style="color: #0f172a;">${shop.gstin || '10AOGPC3358B2ZR'}</b>
-              </div>
-              <div style="color: #64748b; margin-top: 1px; font-size: 10px;">
-                ${shop.address || 'Bihar, India'}
-              </div>
+              ${shop.gstin ? `<div style="color: #475569; margin-top: 1px; font-size: 10px;">GSTIN: <b style="color: #0f172a;">${shop.gstin}</b></div>` : ''}
+              ${shop.address ? `<div style="color: #64748b; margin-top: 1px; font-size: 10px;">${shop.address}</div>` : ''}
             </div>
           `
               : `
@@ -337,11 +327,11 @@ export function getUniversalBillBodyHtml(
                 isPurchase
                   ? `
                 <li>All purchased goods received in good condition and stock updated in inventory.</li>
-                <li>All disputes are subject to Sursand jurisdiction only.</li>
+                ${shop.placeOfSupply ? `<li>All disputes are subject to ${shop.placeOfSupply} jurisdiction only.</li>` : ''}
               `
                   : `
                 <li>Goods once sold will not be taken back or exchanged.</li>
-                <li>All disputes are subject to Sursand jurisdiction only.</li>
+                ${shop.placeOfSupply ? `<li>All disputes are subject to ${shop.placeOfSupply} jurisdiction only.</li>` : ''}
               `
               }
             </ol>
@@ -400,19 +390,19 @@ export function getUniversalBillBodyHtml(
             </div>
 
             <div style="text-align: right; padding-top: 4px;">
-              <div style="font-family: serif; font-style: italic; color: #475569; font-size: 12px;">Jyoti Gen Store</div>
+              <div style="font-family: serif; font-style: italic; color: #475569; font-size: 12px;">${shop.ownerName || shop.shopName || 'DEN POS'}</div>
               <div style="border-top: 1px solid #94a3b8; margin-top: 3px; padding-top: 2px; font-size: 9px; font-weight: 900; text-transform: uppercase;">
                 AUTHORIZED SIGNATURE
               </div>
-              <div style="font-size: 9px; color: #64748b;">For ${shop.shopName || 'M/S JYOTI GENERAL STORE'}</div>
+              <div style="font-size: 9px; color: #64748b;">For ${shop.shopName || 'DEN KIRANA STORE'}</div>
             </div>
           </div>
         </div>
 
         <!-- Footer Strip -->
         <div style="border-top: 1px solid rgba(180, 138, 68, 0.3); margin-top: 10px; padding-top: 5px; display: flex; justify-content: space-between; font-size: 9px; color: #94a3b8;">
-          <span>Invoice created using myBillBook</span>
-          <span>GST Compliant • Sursand, Bihar</span>
+          <span>Invoice created using DEN POS</span>
+          <span>${shop.placeOfSupply || 'India'}</span>
         </div>
       </div>
     </div>
@@ -635,7 +625,7 @@ export function createWhatsAppUniversalBillMessage(
   bill: UniversalBill,
   shop: ShopSettings
 ): string {
-  const shopName = shop.shopName || 'ज्योति जनरल स्टोर';
+  const shopName = shop.shopName || 'DEN Kirana Store';
 
   if (bill.billType === 'PURCHASE') {
     const firm = bill.partyFirm ? `${bill.partyFirm} (${bill.partyName})` : bill.partyName;
