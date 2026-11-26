@@ -1024,6 +1024,7 @@ async function pullInternal(
   sheetDocumentUrl?: string
 ): Promise<{
   success: boolean;
+  isLegacyScript?: boolean;
   newInvoices: number;
   newLedgers: number;
   updatedCustomers: number;
@@ -1071,13 +1072,14 @@ async function pullInternal(
     // Check if old Apps Script is running (returns status 'online' instead of 'success')
     if (data.status === 'online' && !data.invoices) {
       return {
-        success: true,
+        success: false,
+        isLegacyScript: true,
         newInvoices: 0,
         newLedgers: 0,
         updatedCustomers: 0,
         updatedItems: 0,
         updatedVendors: 0,
-        message: 'Google Sheets सक्रिय है। पूर्ण 2-तरफा लाइव सिंक हेतु Apps Script में नया कोड अपडेट करें।'
+        message: '⚠️ Google Sheet में अभी पुराना Apps Script चल रहा है। कृपया Settings > Advanced से नया कोड कॉपी करके Manage deployments > New version डिप्लॉय करें।'
       };
     }
 
@@ -1621,7 +1623,9 @@ export function syncTwoWay(
     }
 
     let finalMsg = '';
-    if (summaryParts.length > 0) {
+    if (pullRes.isLegacyScript) {
+      finalMsg = pullRes.message;
+    } else if (summaryParts.length > 0) {
       finalMsg = `✅ 2-तरफा सिंक सफल: ${summaryParts.join(' • ')}`;
     } else if (pushRes.success && pullRes.success) {
       finalMsg = '✅ मोबाइल और लैपटॉप दोनों पूरी तरह सिंक हैं!';
@@ -1667,6 +1671,12 @@ export async function setupGoogleSheetTemplate(
           success: true,
           sheetUrl: typeof data.sheetUrl === 'string' && data.sheetUrl ? data.sheetUrl : undefined,
           message: '✅ Google Sheet टेम्पलेट (सभी 6 टैब + डैशबोर्ड) तैयार हो गया!'
+        };
+      }
+      if (data && data.status === 'online') {
+        return {
+          success: false,
+          message: '⚠️ आपका Apps Script URL अभी पुराना संस्करण चला रहा है — पहले नया कोड पेस्ट करके "Manage deployments > New version" डिप्लॉय करें!'
         };
       }
     }

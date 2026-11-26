@@ -25,7 +25,7 @@ import { db } from '../../db';
 
 export const SettingsScreen: React.FC = () => {
   const { language, t } = useLanguage();
-  const { settings, updateSettings, isSyncing, syncNow, forceResetFromCloud, createSheetTemplate } = useSettings();
+  const { settings, updateSettings, isSyncing, syncNow, syncFullNow, forceResetFromCloud, createSheetTemplate } = useSettings();
 
   const [formData, setFormData] = useState({ ...settings });
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -70,10 +70,22 @@ export const SettingsScreen: React.FC = () => {
     try {
       const msg = await createSheetTemplate();
       setSyncStatusMsg(msg);
-      setTimeout(() => setSyncStatusMsg(null), 5000);
+      setTimeout(() => setSyncStatusMsg(null), 7000);
     } catch (err: any) {
       setSyncStatusMsg('त्रुटि: ' + (err?.message || 'टेम्पलेट बनाने में विफल'));
-      setTimeout(() => setSyncStatusMsg(null), 5000);
+      setTimeout(() => setSyncStatusMsg(null), 7000);
+    }
+  };
+
+  const handleFullPush = async () => {
+    setSyncStatusMsg(null);
+    try {
+      const msg = await syncFullNow();
+      setSyncStatusMsg(msg);
+      setTimeout(() => setSyncStatusMsg(null), 6000);
+    } catch (err: any) {
+      setSyncStatusMsg('त्रुटि: ' + (err?.message || 'डेटा भेजने में विफल'));
+      setTimeout(() => setSyncStatusMsg(null), 6000);
     }
   };
 
@@ -466,6 +478,17 @@ export const SettingsScreen: React.FC = () => {
 
               <button
                 type="button"
+                onClick={handleFullPush}
+                disabled={isSyncing}
+                title="इस डिवाइस का पूरा लोकल डेटा (सप्लायर लेजर सहित) Google Sheet में भेजें"
+                className="flex-1 sm:flex-none px-4 py-2.5 bg-teal-700 hover:bg-teal-800 active:scale-95 disabled:opacity-50 text-white text-xs font-extrabold rounded-xl shadow flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>📤 पूरा डेटा शीट में भेजें</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={handleForceReset}
                 disabled={isSyncing}
                 title="Google Sheet से सभी डिवाइस को एक समान करें"
@@ -477,8 +500,12 @@ export const SettingsScreen: React.FC = () => {
           </div>
 
           {syncStatusMsg && (
-            <div className="p-3 bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-bold rounded-xl flex items-center gap-2 animate-in fade-in">
-              <Check className="w-4 h-4 text-emerald-700 shrink-0" />
+            <div className={`p-3 border text-xs font-bold rounded-xl flex items-center gap-2 animate-in fade-in ${
+              syncStatusMsg.startsWith('⚠️') || syncStatusMsg.startsWith('त्रुटि')
+                ? 'bg-amber-100 border-amber-300 text-amber-950'
+                : 'bg-emerald-100 border-emerald-300 text-emerald-900'
+            }`}>
+              <Check className="w-4 h-4 shrink-0" />
               <span>{syncStatusMsg}</span>
             </div>
           )}
