@@ -865,11 +865,6 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
           settings
         );
 
-        if (settings.googleSheetsUrl) {
-          await syncItemsToGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
-          await syncVendorsToGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
-        }
-
         if (settings.enableSound) {
           playSuccessChime();
         }
@@ -1008,11 +1003,8 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
         ...newLedgerEntryData
       };
 
-      // 4. Instant 2-way sync to Google Sheets
-      // Push updated stock to Google Sheet Inventory tab immediately!
+      // 4. Instant 2-way sync to Google Sheets (single serialized push + pull)
       if (settings.googleSheetsUrl) {
-        await syncItemsToGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
-        await syncVendorsToGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
         syncTwoWay(settings.googleSheetsUrl, settings.googleSheetDocumentUrl)
           .catch((e) => console.error('Vendor purchase sync error:', e));
       }

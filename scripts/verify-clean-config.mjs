@@ -28,4 +28,7 @@ for (const tab of ['Invoices', 'Ledger', 'Customers', 'Inventory', 'Vendors', 'V
   assert.ok(tpl.includes(`name: '${tab}'`), `Template must define ${tab} tab`);
 }
 
+assert.ok(tpl.includes('LockService.getScriptLock()'), 'Apps Script doPost must acquire script lock');
+assert.ok(syncSrc.includes('function runSerializedSync'), 'Frontend sync must serialize concurrent sync calls');
+
 console.log('All DEN-LEN clean config & template checks passed.');

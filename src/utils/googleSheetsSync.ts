@@ -11,6 +11,16 @@ export interface SyncResult {
   message: string;
 }
 
+// Module-level mutex so concurrent callers (PaymentModal, SettingsContext, focus/timer, billManager)
+// never read the same `syncedToGoogle: false` rows and POST duplicate entries.
+let syncMutexTail: Promise<unknown> = Promise.resolve();
+
+function runSerializedSync<T>(task: () => Promise<T>): Promise<T> {
+  const next = syncMutexTail.then(task, task);
+  syncMutexTail = next.catch(() => undefined);
+  return next;
+}
+
 export interface TwoWaySyncResult {
   success: boolean;
   pushedInvoices: number;
@@ -475,7 +485,11 @@ function getOrCreateSheet(ss, name, headerRow) {
 }
 
 function doPost(e) {
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
   try {
+    lock.waitLock(15000);
+    hasLock = true;
     var payload = {};
     if (e && e.postData && e.postData.contents) {
       payload = JSON.parse(e.postData.contents);
@@ -779,6 +793,10 @@ function doPost(e) {
       status: 'error',
       error: err.toString()
     })).setMimeType(ContentService.MimeType.JSON);
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (errL) {}
+    }
   }
 }
 
@@ -903,7 +921,7 @@ export function validateWebhookUrl(url?: string): { valid: boolean; error?: stri
 /**
  * 1. PUSH: Syncs only pending / unsynced invoices and ledger transactions to Google Sheets
  */
-export async function syncPendingToGoogleSheets(
+async function pushPendingInternal(
   webhookUrl: string,
   sheetDocumentUrl?: string
 ): Promise<SyncResult> {
@@ -986,10 +1004,17 @@ export async function syncPendingToGoogleSheets(
   }
 }
 
+export function syncPendingToGoogleSheets(
+  webhookUrl: string,
+  sheetDocumentUrl?: string
+): Promise<SyncResult> {
+  return runSerializedSync(() => pushPendingInternal(webhookUrl, sheetDocumentUrl));
+}
+
 /**
  * 2. PULL: Pulls latest bills, customers, ledger, items & vendors from Google Sheets into local IndexedDB
  */
-export async function pullFromGoogleSheets(
+async function pullInternal(
   webhookUrl: string,
   sheetDocumentUrl?: string
 ): Promise<{
@@ -1506,70 +1531,79 @@ export async function pullFromGoogleSheets(
   }
 }
 
+export function pullFromGoogleSheets(
+  webhookUrl: string,
+  sheetDocumentUrl?: string
+) {
+  return runSerializedSync(() => pullInternal(webhookUrl, sheetDocumentUrl));
+}
+
 /**
  * 3. 2-WAY SYNC: First PUSH local pending changes, then PULL changes from other devices!
  */
-export async function syncTwoWay(
+export function syncTwoWay(
   webhookUrl: string,
   sheetDocumentUrl?: string
 ): Promise<TwoWaySyncResult> {
-  const check = validateWebhookUrl(webhookUrl);
-  if (!check.valid) {
+  return runSerializedSync(async () => {
+    const check = validateWebhookUrl(webhookUrl);
+    if (!check.valid) {
+      return {
+        success: false,
+        pushedInvoices: 0,
+        pushedLedgers: 0,
+        pulledInvoices: 0,
+        pulledLedgers: 0,
+        updatedCustomers: 0,
+        message: check.error || 'अमान्य Webhook URL'
+      };
+    }
+
+    // Step 1: PUSH local unsynced records
+    const pushRes = await pushPendingInternal(webhookUrl, sheetDocumentUrl);
+
+    // Step 2: PULL cloud records from other devices
+    const pullRes = await pullInternal(webhookUrl, sheetDocumentUrl);
+
+    const summaryParts: string[] = [];
+    if (pushRes.syncedInvoices > 0) {
+      summaryParts.push(`📤 ${pushRes.syncedInvoices} बिल भेजे गए`);
+    }
+    if (pullRes.newInvoices > 0) {
+      summaryParts.push(`📥 ${pullRes.newInvoices} नए बिल प्राप्त हुए`);
+    }
+    if (pullRes.updatedCustomers > 0) {
+      summaryParts.push(`👥 ${pullRes.updatedCustomers} ग्राहक अपडेट`);
+    }
+    if (pullRes.updatedItems && pullRes.updatedItems > 0) {
+      summaryParts.push(`📦 ${pullRes.updatedItems} सामान अपडेट`);
+    }
+    if (pullRes.updatedVendors && pullRes.updatedVendors > 0) {
+      summaryParts.push(`🏭 ${pullRes.updatedVendors} सप्लायर अपडेट`);
+    }
+
+    let finalMsg = '';
+    if (summaryParts.length > 0) {
+      finalMsg = `✅ 2-तरफा सिंक सफल: ${summaryParts.join(' • ')}`;
+    } else if (pushRes.success && pullRes.success) {
+      finalMsg = '✅ मोबाइल और लैपटॉप दोनों पूरी तरह सिंक हैं!';
+    } else {
+      finalMsg = pullRes.message || pushRes.message || 'सिंक पूर्ण';
+    }
+
     return {
-      success: false,
-      pushedInvoices: 0,
-      pushedLedgers: 0,
-      pulledInvoices: 0,
-      pulledLedgers: 0,
-      updatedCustomers: 0,
-      message: check.error || 'अमान्य Webhook URL'
+      success: pushRes.success && pullRes.success,
+      pushedInvoices: pushRes.syncedInvoices,
+      pushedLedgers: pushRes.syncedLedgers,
+      pulledInvoices: pullRes.newInvoices,
+      pulledLedgers: pullRes.newLedgers,
+      updatedCustomers: pullRes.updatedCustomers,
+      updatedItems: pullRes.updatedItems,
+      updatedVendors: pullRes.updatedVendors,
+      sheetUrl: pullRes.sheetUrl,
+      message: finalMsg
     };
-  }
-
-  // Step 1: PUSH local unsynced records
-  const pushRes = await syncPendingToGoogleSheets(webhookUrl, sheetDocumentUrl);
-
-  // Step 2: PULL cloud records from other devices
-  const pullRes = await pullFromGoogleSheets(webhookUrl, sheetDocumentUrl);
-
-  const summaryParts: string[] = [];
-  if (pushRes.syncedInvoices > 0) {
-    summaryParts.push(`📤 ${pushRes.syncedInvoices} बिल भेजे गए`);
-  }
-  if (pullRes.newInvoices > 0) {
-    summaryParts.push(`📥 ${pullRes.newInvoices} नए बिल प्राप्त हुए`);
-  }
-  if (pullRes.updatedCustomers > 0) {
-    summaryParts.push(`👥 ${pullRes.updatedCustomers} ग्राहक अपडेट`);
-  }
-  if (pullRes.updatedItems && pullRes.updatedItems > 0) {
-    summaryParts.push(`📦 ${pullRes.updatedItems} सामान अपडेट`);
-  }
-  if (pullRes.updatedVendors && pullRes.updatedVendors > 0) {
-    summaryParts.push(`🏭 ${pullRes.updatedVendors} सप्लायर अपडेट`);
-  }
-
-  let finalMsg = '';
-  if (summaryParts.length > 0) {
-    finalMsg = `✅ 2-तरफा सिंक सफल: ${summaryParts.join(' • ')}`;
-  } else if (pushRes.success && pullRes.success) {
-    finalMsg = '✅ मोबाइल और लैपटॉप दोनों पूरी तरह सिंक हैं!';
-  } else {
-    finalMsg = pullRes.message || pushRes.message || 'सिंक पूर्ण';
-  }
-
-  return {
-    success: pushRes.success && pullRes.success,
-    pushedInvoices: pushRes.syncedInvoices,
-    pushedLedgers: pushRes.syncedLedgers,
-    pulledInvoices: pullRes.newInvoices,
-    pulledLedgers: pullRes.newLedgers,
-    updatedCustomers: pullRes.updatedCustomers,
-    updatedItems: pullRes.updatedItems,
-    updatedVendors: pullRes.updatedVendors,
-    sheetUrl: pullRes.sheetUrl,
-    message: finalMsg
-  };
+  });
 }
 
 /**
@@ -1624,123 +1658,127 @@ export async function setupGoogleSheetTemplate(
  * ⚡ FORCE CLOUD RESET: Clears any stuck/stale local IndexedDB cache
  * and pulls the fresh single source of truth from Google Sheets!
  */
-export async function forceCloudResetFromGoogleSheets(
+export function forceCloudResetFromGoogleSheets(
   webhookUrl: string,
   sheetDocumentUrl?: string
 ): Promise<{ success: boolean; message: string; sheetUrl?: string }> {
-  try {
-    // 1. Wipe local stores to eliminate old fake sample items / customers / vendors
-    await db.items.clear();
-    await db.customers.clear();
-    await db.vendors.clear();
-    await db.invoices.clear();
-    await db.ledger.clear();
-    await db.vendorLedger.clear();
+  return runSerializedSync(async () => {
+    try {
+      // 1. Wipe local stores to eliminate old fake sample items / customers / vendors
+      await db.items.clear();
+      await db.customers.clear();
+      await db.vendors.clear();
+      await db.invoices.clear();
+      await db.ledger.clear();
+      await db.vendorLedger.clear();
 
-    // 2. Fresh pull from Google Sheets
-    const pullRes = await pullFromGoogleSheets(webhookUrl, sheetDocumentUrl);
-    if (!pullRes.success) {
-      throw new Error(pullRes.message);
+      // 2. Fresh pull from Google Sheets
+      const pullRes = await pullInternal(webhookUrl, sheetDocumentUrl);
+      if (!pullRes.success) {
+        throw new Error(pullRes.message);
+      }
+
+      return {
+        success: true,
+        sheetUrl: pullRes.sheetUrl,
+        message: `✅ गूगल शीट से लाइव डेटा लोड हुआ! (${pullRes.updatedItems || 0} सामान, ${pullRes.updatedCustomers || 0} ग्राहक, ${pullRes.updatedVendors || 0} सप्लायर, ${pullRes.newInvoices || 0} बिल)`
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || 'डेटा लोड करने में विफल'
+      };
     }
-
-    return {
-      success: true,
-      sheetUrl: pullRes.sheetUrl,
-      message: `✅ गूगल शीट से लाइव डेटा लोड हुआ! (${pullRes.updatedItems || 0} सामान, ${pullRes.updatedCustomers || 0} ग्राहक, ${pullRes.updatedVendors || 0} सप्लायर, ${pullRes.newInvoices || 0} बिल)`
-    };
-  } catch (err: any) {
-    return {
-      success: false,
-      message: err?.message || 'डेटा लोड करने में विफल'
-    };
-  }
+  });
 }
 
 /**
  * 4. FULL SYNC: Overwrite Google Sheet with full local catalog & data
  */
-export async function syncFullDatabaseToGoogleSheets(
+export function syncFullDatabaseToGoogleSheets(
   webhookUrl: string,
   sheetDocumentUrl?: string
 ): Promise<SyncResult> {
-  const check = validateWebhookUrl(webhookUrl);
-  if (!check.valid) {
-    return {
-      success: false,
-      syncedInvoices: 0,
-      syncedLedgers: 0,
-      message: check.error || 'अमान्य Webhook URL'
-    };
-  }
-
-  try {
-    // Ping check to verify Webhook URL is alive and accessible
-    const testUrl = `${webhookUrl.trim()}${webhookUrl.includes('?') ? '&' : '?'}action=STATUS&_t=${Date.now()}`;
-    const pingResp = await fetchWithTimeout(testUrl, {}, 5000).catch(() => null);
-    if (pingResp && !pingResp.ok) {
-      if (pingResp.status === 403) {
-        throw new Error('Google Apps Script अनुमति त्रुटि (403): कृपया Apps Script में "Who has access" को "Anyone" सेट करें और New version डिप्लॉय करें।');
-      }
-      if (pingResp.status === 404) {
-        throw new Error('Google Apps Script URL नहीं मिला (404): कृपया नया Web App URL बनाएं और DEN सेटिंग्स में पेस्ट करें।');
-      }
-      throw new Error(`Google Sheets सर्वर से संपर्क नहीं हो सका (HTTP ${pingResp.status})`);
+  return runSerializedSync(async () => {
+    const check = validateWebhookUrl(webhookUrl);
+    if (!check.valid) {
+      return {
+        success: false,
+        syncedInvoices: 0,
+        syncedLedgers: 0,
+        message: check.error || 'अमान्य Webhook URL'
+      };
     }
 
-    const allInvoices = await db.invoices.toArray();
-    const allLedgers = await db.ledger.toArray();
-    const allCustomers = await db.customers.toArray();
-    const allItems = await db.items.toArray();
-    const allVendors = await db.vendors.toArray();
-    const allVendorLedgers = await db.vendorLedger.toArray();
+    try {
+      // Ping check to verify Webhook URL is alive and accessible
+      const testUrl = `${webhookUrl.trim()}${webhookUrl.includes('?') ? '&' : '?'}action=STATUS&_t=${Date.now()}`;
+      const pingResp = await fetchWithTimeout(testUrl, {}, 5000).catch(() => null);
+      if (pingResp && !pingResp.ok) {
+        if (pingResp.status === 403) {
+          throw new Error('Google Apps Script अनुमति त्रुटि (403): कृपया Apps Script में "Who has access" को "Anyone" सेट करें और New version डिप्लॉय करें।');
+        }
+        if (pingResp.status === 404) {
+          throw new Error('Google Apps Script URL नहीं मिला (404): कृपया नया Web App URL बनाएं और DEN सेटिंग्स में पेस्ट करें।');
+        }
+        throw new Error(`Google Sheets सर्वर से संपर्क नहीं हो सका (HTTP ${pingResp.status})`);
+      }
 
-    const payload = {
-      action: 'SYNC_FULL',
-      sheetId: extractSheetId(sheetDocumentUrl),
-      invoices: allInvoices,
-      ledgers: allLedgers,
-      customers: allCustomers,
-      items: allItems,
-      vendors: allVendors,
-      vendorLedgers: allVendorLedgers,
-      timestamp: Date.now()
-    };
+      const allInvoices = await db.invoices.toArray();
+      const allLedgers = await db.ledger.toArray();
+      const allCustomers = await db.customers.toArray();
+      const allItems = await db.items.toArray();
+      const allVendors = await db.vendors.toArray();
+      const allVendorLedgers = await db.vendorLedger.toArray();
 
-    const ok = await postToAppsScript(webhookUrl, payload, 15000);
-    if (!ok) {
-      throw new Error('Google Sheets में पूर्ण डेटा सिंक करने में विफल');
+      const payload = {
+        action: 'SYNC_FULL',
+        sheetId: extractSheetId(sheetDocumentUrl),
+        invoices: allInvoices,
+        ledgers: allLedgers,
+        customers: allCustomers,
+        items: allItems,
+        vendors: allVendors,
+        vendorLedgers: allVendorLedgers,
+        timestamp: Date.now()
+      };
+
+      const ok = await postToAppsScript(webhookUrl, payload, 15000);
+      if (!ok) {
+        throw new Error('Google Sheets में पूर्ण डेटा सिंक करने में विफल');
+      }
+
+      await db.transaction('rw', [db.invoices, db.ledger, db.vendorLedger], async () => {
+        for (const inv of allInvoices) {
+          if (inv.id) await db.invoices.update(inv.id, { syncedToGoogle: true });
+        }
+        for (const led of allLedgers) {
+          if (led.id) await db.ledger.update(led.id, { syncedToGoogle: true });
+        }
+        for (const vl of allVendorLedgers) {
+          if (vl.id) await db.vendorLedger.update(vl.id, { syncedToGoogle: true });
+        }
+      });
+
+      return {
+        success: true,
+        syncedInvoices: allInvoices.length,
+        syncedLedgers: allLedgers.length,
+        syncedCustomers: allCustomers.length,
+        syncedItems: allItems.length,
+        syncedVendors: allVendors.length,
+        message: `✅ गूगल शीट में पूरा डेटा सिंक हुआ! (${allCustomers.length} ग्राहक, ${allItems.length} सामान, ${allVendors.length} सप्लायर, ${allInvoices.length} बिल)`
+      };
+    } catch (error: any) {
+      console.error('Full sync failed:', error);
+      return {
+        success: false,
+        syncedInvoices: 0,
+        syncedLedgers: 0,
+        message: error?.message || 'सिंक विफल रहा'
+      };
     }
-
-    await db.transaction('rw', [db.invoices, db.ledger, db.vendorLedger], async () => {
-      for (const inv of allInvoices) {
-        if (inv.id) await db.invoices.update(inv.id, { syncedToGoogle: true });
-      }
-      for (const led of allLedgers) {
-        if (led.id) await db.ledger.update(led.id, { syncedToGoogle: true });
-      }
-      for (const vl of allVendorLedgers) {
-        if (vl.id) await db.vendorLedger.update(vl.id, { syncedToGoogle: true });
-      }
-    });
-
-    return {
-      success: true,
-      syncedInvoices: allInvoices.length,
-      syncedLedgers: allLedgers.length,
-      syncedCustomers: allCustomers.length,
-      syncedItems: allItems.length,
-      syncedVendors: allVendors.length,
-      message: `✅ गूगल शीट में पूरा डेटा सिंक हुआ! (${allCustomers.length} ग्राहक, ${allItems.length} सामान, ${allVendors.length} सप्लायर, ${allInvoices.length} बिल)`
-    };
-  } catch (error: any) {
-    console.error('Full sync failed:', error);
-    return {
-      success: false,
-      syncedInvoices: 0,
-      syncedLedgers: 0,
-      message: error?.message || 'सिंक विफल रहा'
-    };
-  }
+  });
 }
 
 /**

@@ -162,6 +162,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const upiPayUrl = `upi://pay?pa=${shopUpi}&pn=${shopNameEncoded}&am=${effectiveGrandTotal}&cu=INR&tn=DEN-Bill`;
 
   const processInvoiceCreation = async () => {
+    if (isSubmitting) return;
     setIsSubmitting(true);
     try {
       // 1. Generate sequential invoice number (matching myBillBook template MJ/SL/...)
