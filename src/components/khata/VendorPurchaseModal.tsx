@@ -11,7 +11,8 @@ import {
   Calculator,
   Camera,
   Upload,
-  Trash2
+  Trash2,
+  Search
 } from 'lucide-react';
 import { db } from '../../db';
 import type { Vendor, InventoryItem, UnitType, VendorLedgerEntry } from '../../types';
@@ -34,6 +35,340 @@ export interface PurchaseItemRow {
   newSellingPrice?: number | '';
   updateSellingPriceInGrid?: boolean;
 }
+
+interface PurchaseItemRowEditorProps {
+  row: PurchaseItemRow;
+  index: number;
+  totalRows: number;
+  items: InventoryItem[];
+  onSelect: (rowId: string, itemId: string) => void;
+  onRemove: (rowId: string) => void;
+  onQuantityChange: (rowId: string, qty: number | '') => void;
+  onRateChange: (rowId: string, rate: number | '') => void;
+  onTotalChange: (rowId: string, total: number | '') => void;
+  onUpdateRow: (rowId: string, updates: Partial<PurchaseItemRow>) => void;
+}
+
+const PurchaseItemRowEditor: React.FC<PurchaseItemRowEditorProps> = ({
+  row,
+  index,
+  totalRows,
+  items,
+  onSelect,
+  onRemove,
+  onQuantityChange,
+  onRateChange,
+  onTotalChange,
+  onUpdateRow
+}) => {
+  const [searchText, setSearchText] = useState('');
+  const [isSearching, setIsSearching] = useState(row.itemId === '');
+
+  const matchedItem = typeof row.itemId === 'number'
+    ? items.find((i) => i.id === row.itemId)
+    : null;
+
+  const matchingItems = useMemo(() => {
+    if (!searchText.trim()) {
+      return items.slice(0, 10);
+    }
+    const q = searchText.toLowerCase().trim();
+    return items
+      .filter(
+        (it) =>
+          (it.nameHi && it.nameHi.toLowerCase().includes(q)) ||
+          (it.nameEn && it.nameEn.toLowerCase().includes(q)) ||
+          (it.barcode && it.barcode.includes(q)) ||
+          (it.category && it.category.toLowerCase().includes(q))
+      )
+      .slice(0, 15);
+  }, [items, searchText]);
+
+  const rowQty = typeof row.quantity === 'number' && row.quantity > 0 ? row.quantity : 0;
+  const rowRate = typeof row.ratePerUnit === 'number' && row.ratePerUnit > 0 ? row.ratePerUnit : 0;
+
+  return (
+    <div className="p-3.5 bg-slate-50/95 border border-slate-300 rounded-2xl space-y-3 relative transition-all shadow-2xs">
+      {/* Row Header */}
+      <div className="flex items-center justify-between pb-1.5 border-b border-slate-200">
+        <div className="flex items-center gap-1.5">
+          <span className="w-5 h-5 rounded-full bg-emerald-700 text-white text-[11px] font-black flex items-center justify-center">
+            {index + 1}
+          </span>
+          <span className="text-xs font-black text-slate-800">
+            सामान #{index + 1} {row.name ? `— ${row.name}` : ''}
+          </span>
+        </div>
+        {totalRows > 1 && (
+          <button
+            type="button"
+            onClick={() => onRemove(row.rowId)}
+            className="text-rose-600 hover:text-rose-800 p-1 hover:bg-rose-50 rounded-lg text-xs font-bold flex items-center gap-0.5 cursor-pointer"
+            title="इस सामान को बिल से हटाएं"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>हटाएं</span>
+          </button>
+        )}
+      </div>
+
+      {/* Product Selection: 3 States (Selected DB Item / Brand New Item / Live Search) */}
+      {typeof row.itemId === 'number' && matchedItem && !isSearching ? (
+        <div className="bg-emerald-50/80 border-2 border-emerald-400 rounded-xl p-2.5 flex items-center justify-between shadow-xs">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white font-black text-xs flex items-center justify-center shrink-0">
+              📦
+            </div>
+            <div className="min-w-0">
+              <div className="font-extrabold text-xs sm:text-sm text-slate-900 truncate">
+                {matchedItem.nameHi || matchedItem.nameEn}
+              </div>
+              <div className="text-[11px] text-slate-600 flex items-center gap-2 mt-0.5 flex-wrap">
+                <span>मौजूदा स्टॉक: <strong className="text-slate-800">{matchedItem.stockQty} {matchedItem.unit}</strong></span>
+                <span>•</span>
+                <span>पिछली खरीद: <strong className="text-emerald-700">₹{matchedItem.costPrice || 0}</strong></span>
+                <span>•</span>
+                <span>बिक्री दर: <strong className="text-slate-800">₹{matchedItem.salePrice || 0}</strong></span>
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setIsSearching(true);
+              setSearchText('');
+            }}
+            className="ml-2 px-2.5 py-1 text-xs font-bold text-emerald-800 bg-white hover:bg-emerald-100 border border-emerald-300 rounded-lg cursor-pointer transition-colors shrink-0"
+          >
+            🔍 बदलें
+          </button>
+        </div>
+      ) : row.itemId === 'NEW' ? (
+        <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-black text-amber-950 flex items-center gap-1">
+              <span>✨ नया सामान (दुकान में पहले से नहीं है):</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                onSelect(row.rowId, '');
+                setIsSearching(true);
+                setSearchText('');
+              }}
+              className="text-xs text-amber-800 underline font-bold cursor-pointer hover:text-amber-950"
+            >
+              ↩ मौजूदा सामान में से खोजें
+            </button>
+          </div>
+          <input
+            type="text"
+            required
+            placeholder="उदा. चीनी (Sugar) / फॉर्च्यून तेल 1L"
+            value={row.name}
+            onChange={(e) => onUpdateRow(row.rowId, { name: e.target.value })}
+            className="w-full px-2.5 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-900"
+            autoFocus
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <select
+              value={row.category}
+              onChange={(e) => onUpdateRow(row.rowId, { category: e.target.value })}
+              className="px-2 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-medium"
+            >
+              <option value="flour_grains">आटा, चावल व अनाज</option>
+              <option value="dal_pulses">दाल व दलहन</option>
+              <option value="oil_ghee">तेल व घी</option>
+              <option value="spices_masala">मसाले</option>
+              <option value="snacks_biscuit">नाश्ता व बिस्कुट</option>
+              <option value="beverages">पेय पदार्थ (Beverages)</option>
+              <option value="other">अन्य</option>
+            </select>
+            <input
+              type="number"
+              step="any"
+              min="0"
+              placeholder="अनुमानित बिक्री दर ₹"
+              value={row.newSellingPrice || ''}
+              onChange={(e) => onUpdateRow(row.rowId, { newSellingPrice: e.target.value ? parseFloat(e.target.value) : '' })}
+              className="px-2 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-medium"
+            />
+          </div>
+        </div>
+      ) : (
+        /* Live Search Mode */
+        <div className="space-y-1.5">
+          <label className="block text-[11px] font-bold text-slate-700 flex items-center justify-between">
+            <span>दुकान का सामान खोजें (Product Search) *</span>
+            {matchedItem && (
+              <button
+                type="button"
+                onClick={() => setIsSearching(false)}
+                className="text-[10px] text-emerald-700 underline font-bold"
+              >
+                रद्द करें
+              </button>
+            )}
+          </label>
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              placeholder="🔍 सामान का नाम, बारकोड या श्रेणी खोजें (उदा. आटा, तेल, Parle)..."
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              className="w-full pl-9 pr-8 py-2 bg-white border-2 border-emerald-400 rounded-xl text-xs sm:text-sm font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500 shadow-xs"
+              autoFocus
+            />
+            {searchText && (
+              <button
+                type="button"
+                onClick={() => setSearchText('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          {/* Search Results List */}
+          <div className="bg-white border border-slate-300 rounded-xl shadow-md max-h-48 overflow-y-auto divide-y divide-slate-100">
+            {matchingItems.length > 0 ? (
+              matchingItems.map((it) => (
+                <button
+                  key={it.id}
+                  type="button"
+                  onClick={() => {
+                    onSelect(row.rowId, String(it.id));
+                    setIsSearching(false);
+                    setSearchText('');
+                  }}
+                  className="w-full p-2 text-left hover:bg-emerald-50 transition-colors flex items-center justify-between cursor-pointer group"
+                >
+                  <div className="min-w-0 pr-2">
+                    <div className="font-extrabold text-xs text-slate-900 group-hover:text-emerald-900 truncate">
+                      {it.nameHi || it.nameEn}
+                    </div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">
+                      मौजूदा स्टॉक: <strong className="text-slate-700">{it.stockQty} {it.unit}</strong> • खरीद दर: <strong className="text-emerald-700">₹{it.costPrice || 0}</strong>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span className="text-[10px] font-bold bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded">
+                      {it.unit}
+                    </span>
+                  </div>
+                </button>
+              ))
+            ) : (
+              <div className="p-2.5 text-center text-xs text-slate-500">
+                "{searchText}" नाम का कोई सामान इन्वेंटरी में नहीं मिला
+              </div>
+            )}
+
+            {/* Quick Add New Product button at bottom of search results */}
+            <div className="p-1.5 bg-amber-50 text-center border-t border-amber-200">
+              <button
+                type="button"
+                onClick={() => {
+                  onSelect(row.rowId, 'NEW');
+                  if (searchText.trim()) {
+                    onUpdateRow(row.rowId, { name: searchText.trim() });
+                  }
+                  setIsSearching(false);
+                }}
+                className="w-full py-1.5 px-3 bg-amber-500 hover:bg-amber-600 active:scale-98 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition-all shadow-xs"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>+ नया सामान जोड़ें {searchText.trim() ? `"${searchText.trim()}"` : '(जो दुकान में नहीं है)'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quantity, Unit, Cost Rate & Total in 4-column responsive grid */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+        <div>
+          <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
+            मात्रा (Qty) *
+          </label>
+          <input
+            type="number"
+            step="any"
+            min="0.001"
+            required
+            value={row.quantity}
+            onChange={(e) => onQuantityChange(row.rowId, e.target.value ? parseFloat(e.target.value) : '')}
+            placeholder="10"
+            className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-sm font-black text-slate-900"
+          />
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
+            इकाई (Unit)
+          </label>
+          <select
+            value={row.unit}
+            onChange={(e) => onUpdateRow(row.rowId, { unit: e.target.value as UnitType })}
+            className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-800"
+          >
+            <option value="KG">किलो (KG)</option>
+            <option value="PACKET">पैकेट (PACKET)</option>
+            <option value="PIECE">पीस (PIECE)</option>
+            <option value="LITRE">लीटर (LITRE)</option>
+            <option value="GM">ग्राम (GM)</option>
+            <option value="ML">मिलीलीटर (ML)</option>
+            <option value="DOZEN">दर्जन (DOZEN)</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
+            खरीद दर ₹/इकाई *
+          </label>
+          <input
+            type="number"
+            step="any"
+            min="0"
+            required
+            value={row.ratePerUnit}
+            onChange={(e) => onRateChange(row.rowId, e.target.value ? parseFloat(e.target.value) : '')}
+            placeholder="उदा. 45"
+            className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-sm font-black text-slate-900"
+          />
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
+            कुल लागत (₹) *
+          </label>
+          <input
+            type="number"
+            step="any"
+            min="0"
+            required
+            value={row.totalCost}
+            onChange={(e) => onTotalChange(row.rowId, e.target.value ? parseFloat(e.target.value) : '')}
+            placeholder="उदा. 450"
+            className="w-full px-2.5 py-1.5 bg-white border border-emerald-300 rounded-lg text-sm font-black text-emerald-800"
+          />
+        </div>
+      </div>
+
+      {/* Stock Increase Preview */}
+      {matchedItem && rowQty > 0 && (
+        <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-2.5 py-1.5 text-xs text-emerald-950 flex items-center justify-between">
+          <span className="font-semibold">📦 स्टॉक प्रभाव:</span>
+          <span>
+            <strong className="text-slate-800">{matchedItem.stockQty} {row.unit}</strong> + {rowQty} {row.unit} = <strong className="text-emerald-700 font-black text-sm">{Number(((matchedItem.stockQty || 0) + rowQty).toFixed(2))} {row.unit}</strong>
+          </span>
+        </div>
+      )}
+    </div>
+  );
+};
 
 interface VendorPurchaseModalProps {
   isOpen: boolean;
@@ -90,6 +425,30 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
   const [newVendorName, setNewVendorName] = useState('');
   const [newVendorFirm, setNewVendorFirm] = useState('');
   const [newVendorMobile, setNewVendorMobile] = useState('');
+
+  // Supplier Search State
+  const [vendorSearchQuery, setVendorSearchQuery] = useState('');
+  const [isVendorSearchOpen, setIsVendorSearchOpen] = useState(false);
+
+  // Filtered vendors based on search input
+  const filteredVendors = useMemo(() => {
+    if (!vendorSearchQuery.trim()) return vendors;
+    const q = vendorSearchQuery.toLowerCase().trim();
+    return vendors.filter(
+      (v) =>
+        (v.name && v.name.toLowerCase().includes(q)) ||
+        (v.firmName && v.firmName.toLowerCase().includes(q)) ||
+        (v.mobile && v.mobile.includes(q)) ||
+        (v.category && v.category.toLowerCase().includes(q)) ||
+        (v.address && v.address.toLowerCase().includes(q))
+    );
+  }, [vendors, vendorSearchQuery]);
+
+  const handleUpdateRow = (rowId: string, updates: Partial<PurchaseItemRow>) => {
+    setPurchaseItems((prev) =>
+      prev.map((r) => (r.rowId === rowId ? { ...r, ...updates } : r))
+    );
+  };
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -725,26 +1084,134 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
 
               {!showQuickAddVendor ? (
                 <div>
-                  <select
-                    value={selectedVendorId}
-                    onChange={(e) => setSelectedVendorId(Number(e.target.value) || '')}
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500 cursor-pointer"
-                    required
-                  >
-                    <option value="">-- सप्लायर चुनें --</option>
-                    {vendors.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.name} {v.firmName ? `(${v.firmName})` : ''} — बकाया: ₹{v.currentBalance}
-                      </option>
-                    ))}
-                  </select>
+                  {currentVendor && !isVendorSearchOpen ? (
+                    <div className="bg-white border-2 border-emerald-500/80 rounded-xl p-2.5 flex items-center justify-between shadow-xs">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white font-black text-sm flex items-center justify-center shrink-0 shadow-xs">
+                          {currentVendor.name.charAt(0).toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-extrabold text-slate-900 text-sm truncate">
+                              {currentVendor.firmName || currentVendor.name}
+                            </span>
+                            {currentVendor.firmName && (
+                              <span className="text-[11px] bg-emerald-100 text-emerald-800 font-semibold px-2 py-0.2 rounded-md truncate">
+                                {currentVendor.name}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-600 flex items-center gap-2 mt-0.5 flex-wrap">
+                            <span>📞 {currentVendor.mobile || '—'}</span>
+                            <span>•</span>
+                            <span>
+                              वर्तमान बकाया: <strong className={currentVendor.currentBalance > 0 ? 'text-rose-600' : 'text-slate-800'}>{formatCurrency(currentVendor.currentBalance)}</strong>
+                            </span>
+                          </div>
+                        </div>
+                      </div>
 
-                  {currentVendor && (
-                    <div className="flex items-center justify-between text-[11px] text-slate-500 mt-1.5 px-1">
-                      <span>📞 {currentVendor.mobile}</span>
-                      <span>
-                        वर्तमान बकाया देना: <strong className="text-amber-700">{formatCurrency(currentVendor.currentBalance)}</strong>
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsVendorSearchOpen(true);
+                          setVendorSearchQuery('');
+                        }}
+                        className="ml-2 px-2.5 py-1 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg cursor-pointer transition-colors shrink-0"
+                      >
+                        🔍 बदलें
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5 relative">
+                      <div className="relative">
+                        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          placeholder="🔍 सप्लायर का नाम, फर्म या मोबाइल नंबर खोजें..."
+                          value={vendorSearchQuery}
+                          onChange={(e) => setVendorSearchQuery(e.target.value)}
+                          className="w-full pl-9 pr-8 py-2 bg-white border-2 border-emerald-400 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:ring-2 focus:ring-emerald-500 shadow-xs"
+                          autoFocus={isVendorSearchOpen}
+                        />
+                        {vendorSearchQuery ? (
+                          <button
+                            type="button"
+                            onClick={() => setVendorSearchQuery('')}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        ) : currentVendor ? (
+                          <button
+                            type="button"
+                            onClick={() => setIsVendorSearchOpen(false)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-emerald-700 hover:text-emerald-900"
+                          >
+                            रद्द करें
+                          </button>
+                        ) : null}
+                      </div>
+
+                      {/* Dropdown list of matching suppliers */}
+                      <div className="bg-white border border-slate-300 rounded-xl shadow-md max-h-48 overflow-y-auto divide-y divide-slate-100">
+                        {filteredVendors.length > 0 ? (
+                          filteredVendors.map((v) => (
+                            <button
+                              key={v.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedVendorId(v.id!);
+                                setIsVendorSearchOpen(false);
+                                setVendorSearchQuery('');
+                              }}
+                              className={`w-full p-2.5 text-left hover:bg-emerald-50 transition-colors flex items-center justify-between cursor-pointer group ${
+                                selectedVendorId === v.id ? 'bg-emerald-50/70 border-l-4 border-emerald-600' : ''
+                              }`}
+                            >
+                              <div className="min-w-0 pr-2">
+                                <div className="font-extrabold text-xs sm:text-sm text-slate-900 group-hover:text-emerald-900 truncate flex items-center gap-1.5">
+                                  <span>{v.name}</span>
+                                  {v.firmName && (
+                                    <span className="text-[11px] font-semibold text-slate-500">
+                                      ({v.firmName})
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-500 mt-0.5">
+                                  📞 {v.mobile || '—'} {v.address ? `• ${v.address}` : ''}
+                                </div>
+                              </div>
+                              <div className="text-right shrink-0">
+                                <span className="text-[10px] text-slate-400 block">बकाया</span>
+                                <span className={`text-xs font-black ${v.currentBalance > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+                                  {formatCurrency(v.currentBalance)}
+                                </span>
+                              </div>
+                            </button>
+                          ))
+                        ) : (
+                          <div className="p-3 text-center text-xs text-slate-500">
+                            "{vendorSearchQuery}" नाम का कोई सप्लायर नहीं मिला
+                          </div>
+                        )}
+
+                        {/* Inline Button to add a new supplier with the searched name */}
+                        <div className="p-2 bg-slate-50 text-center border-t border-slate-200">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsVendorSearchOpen(false);
+                              setNewVendorName(vendorSearchQuery.trim());
+                              setShowQuickAddVendor(true);
+                            }}
+                            className="w-full py-1.5 px-3 bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition-all shadow-xs"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>+ नया सप्लायर जोड़ें {vendorSearchQuery.trim() ? `"${vendorSearchQuery.trim()}"` : ''}</span>
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -850,206 +1317,21 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
                 </button>
               </div>
 
-              {purchaseItems.map((itemRow, index) => {
-                const currentDbItem = typeof itemRow.itemId === 'number'
-                  ? items.find((i) => i.id === itemRow.itemId)
-                  : null;
-
-                const rowQty = typeof itemRow.quantity === 'number' && itemRow.quantity > 0 ? itemRow.quantity : 0;
-                const rowRate = typeof itemRow.ratePerUnit === 'number' && itemRow.ratePerUnit > 0 ? itemRow.ratePerUnit : 0;
-                const rowTotal = typeof itemRow.totalCost === 'number' && itemRow.totalCost > 0 ? itemRow.totalCost : (rowQty * rowRate);
-
-                return (
-                  <div
-                    key={itemRow.rowId}
-                    className="p-3.5 bg-slate-50/90 border border-slate-300 rounded-2xl space-y-3 relative transition-all shadow-2xs"
-                  >
-                    {/* Row Header */}
-                    <div className="flex items-center justify-between pb-1.5 border-b border-slate-200">
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-5 h-5 rounded-full bg-emerald-700 text-white text-[11px] font-black flex items-center justify-center">
-                          {index + 1}
-                        </span>
-                        <span className="text-xs font-black text-slate-800">
-                          सामान #{index + 1} {itemRow.name ? `— ${itemRow.name}` : ''}
-                        </span>
-                      </div>
-                      {purchaseItems.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveItemRow(itemRow.rowId)}
-                          className="text-rose-600 hover:text-rose-800 p-1 hover:bg-rose-50 rounded-lg text-xs font-bold flex items-center gap-0.5 cursor-pointer"
-                          title="इस सामान को बिल से हटाएं"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>हटाएं</span>
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Item Select Dropdown */}
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                        दुकान का सामान चुनें *
-                      </label>
-                      <select
-                        value={itemRow.itemId}
-                        onChange={(e) => handleItemSelect(itemRow.rowId, e.target.value)}
-                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500 cursor-pointer"
-                        required
-                      >
-                        <option value="">-- सामान चुनें --</option>
-                        {items.map((it) => (
-                          <option key={it.id} value={it.id}>
-                            {it.nameHi || it.nameEn} (मौजूदा स्टॉक: {it.stockQty} {it.unit})
-                          </option>
-                        ))}
-                        <option value="NEW">+ नया सामान (जो दुकान में पहले से नहीं है)</option>
-                      </select>
-                    </div>
-
-                    {/* If NEW item chosen */}
-                    {itemRow.itemId === 'NEW' && (
-                      <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl space-y-2">
-                        <div className="text-xs font-bold text-amber-900">
-                          नए सामान का नाम व श्रेणी:
-                        </div>
-                        <input
-                          type="text"
-                          required
-                          placeholder="उदा. चीनी (Sugar) / फॉर्च्यून तेल"
-                          value={itemRow.name}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setPurchaseItems((prev) =>
-                              prev.map((r) => r.rowId === itemRow.rowId ? { ...r, name: val } : r)
-                            );
-                          }}
-                          className="w-full px-2.5 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold"
-                        />
-                        <div className="grid grid-cols-2 gap-2">
-                          <select
-                            value={itemRow.category}
-                            onChange={(e) => {
-                              const cat = e.target.value;
-                              setPurchaseItems((prev) =>
-                                prev.map((r) => r.rowId === itemRow.rowId ? { ...r, category: cat } : r)
-                              );
-                            }}
-                            className="px-2 py-1.5 bg-white border border-amber-300 rounded-lg text-xs"
-                          >
-                            <option value="flour_grains">आटा, चावल व अनाज</option>
-                            <option value="dal_pulses">दाल व दलहन</option>
-                            <option value="oil_ghee">तेल व घी</option>
-                            <option value="spices_masala">मसाले</option>
-                            <option value="snacks_biscuit">नाश्ता व बिस्कुट</option>
-                            <option value="other">अन्य</option>
-                          </select>
-                          <input
-                            type="number"
-                            step="any"
-                            min="0"
-                            placeholder="बिक्री दर (₹)"
-                            value={itemRow.newSellingPrice || ''}
-                            onChange={(e) => {
-                              const sp = e.target.value ? parseFloat(e.target.value) : '';
-                              setPurchaseItems((prev) =>
-                                prev.map((r) => r.rowId === itemRow.rowId ? { ...r, newSellingPrice: sp } : r)
-                              );
-                            }}
-                            className="px-2 py-1.5 bg-white border border-amber-300 rounded-lg text-xs"
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Quantity, Unit, Cost Rate & Total in 4-column responsive grid */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
-                          मात्रा (Qty) *
-                        </label>
-                        <input
-                          type="number"
-                          step="any"
-                          min="0.001"
-                          required
-                          value={itemRow.quantity}
-                          onChange={(e) => handleRowQuantityChange(itemRow.rowId, e.target.value ? parseFloat(e.target.value) : '')}
-                          placeholder="10"
-                          className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-sm font-black text-slate-900"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
-                          इकाई (Unit)
-                        </label>
-                        <select
-                          value={itemRow.unit}
-                          onChange={(e) => {
-                            const u = e.target.value as UnitType;
-                            setPurchaseItems((prev) =>
-                              prev.map((r) => r.rowId === itemRow.rowId ? { ...r, unit: u } : r)
-                            );
-                          }}
-                          className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-800"
-                        >
-                          <option value="KG">किलो (KG)</option>
-                          <option value="PACKET">पैकेट (PACKET)</option>
-                          <option value="PIECE">पीस (PIECE)</option>
-                          <option value="LITRE">लीटर (LITRE)</option>
-                          <option value="GM">ग्राम (GM)</option>
-                          <option value="ML">मिलीलीटर (ML)</option>
-                          <option value="DOZEN">दर्जन (DOZEN)</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
-                          खरीद दर ₹/इकाई *
-                        </label>
-                        <input
-                          type="number"
-                          step="any"
-                          min="0"
-                          required
-                          value={itemRow.ratePerUnit}
-                          onChange={(e) => handleRowRateChange(itemRow.rowId, e.target.value ? parseFloat(e.target.value) : '')}
-                          placeholder="उदा. 45"
-                          className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-sm font-black text-slate-900"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
-                          कुल लागत (₹) *
-                        </label>
-                        <input
-                          type="number"
-                          step="any"
-                          min="0"
-                          required
-                          value={itemRow.totalCost}
-                          onChange={(e) => handleRowTotalChange(itemRow.rowId, e.target.value ? parseFloat(e.target.value) : '')}
-                          placeholder="उदा. 450"
-                          className="w-full px-2.5 py-1.5 bg-white border border-emerald-300 rounded-lg text-sm font-black text-emerald-800"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Stock Increase Preview */}
-                    {currentDbItem && rowQty > 0 && (
-                      <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-2.5 py-1.5 text-xs text-emerald-950 flex items-center justify-between">
-                        <span className="font-semibold">📦 मौजूदा स्टॉक:</span>
-                        <span>
-                          <strong className="text-slate-800">{currentDbItem.stockQty} {itemRow.unit}</strong> + {rowQty} {itemRow.unit} = <strong className="text-emerald-700 font-black text-sm">{Number(((currentDbItem.stockQty || 0) + rowQty).toFixed(2))} {itemRow.unit}</strong>
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+              {purchaseItems.map((itemRow, index) => (
+                <PurchaseItemRowEditor
+                  key={itemRow.rowId}
+                  row={itemRow}
+                  index={index}
+                  totalRows={purchaseItems.length}
+                  items={items}
+                  onSelect={handleItemSelect}
+                  onRemove={handleRemoveItemRow}
+                  onQuantityChange={handleRowQuantityChange}
+                  onRateChange={handleRowRateChange}
+                  onTotalChange={handleRowTotalChange}
+                  onUpdateRow={handleUpdateRow}
+                />
+              ))}
 
               <button
                 type="button"

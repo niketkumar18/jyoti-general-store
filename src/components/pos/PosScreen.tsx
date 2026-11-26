@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../../db';
 import type { Customer, InventoryItem, CartItem, Invoice } from '../../types';
@@ -17,16 +17,75 @@ import { formatCurrency } from '../../utils/formatters';
 import { useSettings } from '../../context/SettingsContext';
 import { deleteCustomerInvoice } from '../../utils/billManager';
 
+const CART_STORAGE_KEY = 'den_pos_cart';
+const CUSTOMER_STORAGE_KEY = 'den_pos_customer';
+const DISCOUNT_STORAGE_KEY = 'den_pos_discount';
+
 export const PosScreen: React.FC = () => {
   const { settings } = useSettings();
   const items = useLiveQuery(() => db.items.toArray()) || [];
   const customers = useLiveQuery(() => db.customers.toArray()) || [];
 
-  // Cart State
-  const [cart, setCart] = useState<CartItem[]>([]);
-  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
-  const [discount, setDiscount] = useState<number>(0);
+  // Cart State (Persisted in LocalStorage so navigating tabs never clears active cart)
+  const [cart, setCart] = useState<CartItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(CART_STORAGE_KEY);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(() => {
+    try {
+      const saved = localStorage.getItem(CUSTOMER_STORAGE_KEY);
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const [discount, setDiscount] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem(DISCOUNT_STORAGE_KEY);
+      return saved ? Number(saved) || 0 : 0;
+    } catch {
+      return 0;
+    }
+  });
+
   const [mobileTab, setMobileTab] = useState<'ITEMS' | 'CART'>('ITEMS');
+
+  // Sync cart, selectedCustomer and discount to LocalStorage
+  useEffect(() => {
+    try {
+      if (cart.length > 0) {
+        localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+      } else {
+        localStorage.removeItem(CART_STORAGE_KEY);
+      }
+    } catch {}
+  }, [cart]);
+
+  useEffect(() => {
+    try {
+      if (selectedCustomer) {
+        localStorage.setItem(CUSTOMER_STORAGE_KEY, JSON.stringify(selectedCustomer));
+      } else {
+        localStorage.removeItem(CUSTOMER_STORAGE_KEY);
+      }
+    } catch {}
+  }, [selectedCustomer]);
+
+  useEffect(() => {
+    try {
+      if (discount > 0) {
+        localStorage.setItem(DISCOUNT_STORAGE_KEY, String(discount));
+      } else {
+        localStorage.removeItem(DISCOUNT_STORAGE_KEY);
+      }
+    } catch {}
+  }, [discount]);
 
   // Modals
   const [showPaymentModal, setShowPaymentModal] = useState(false);
@@ -395,6 +454,10 @@ export const PosScreen: React.FC = () => {
           setCreatedInvoice(invoice);
           setUpdatedCustomerBalance(updatedBal);
           setShowInvoiceModal(true);
+          // Bill has been successfully completed, reset cart for next customer
+          setCart([]);
+          setDiscount(0);
+          setSelectedCustomer(null);
         }}
       />
 

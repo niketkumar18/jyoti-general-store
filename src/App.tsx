@@ -90,7 +90,9 @@ const AppContent: React.FC = () => {
       {/* Main View Area */}
       <main className="flex-1 overflow-x-hidden">
         {activeTab === 'dashboard' && <DashboardScreen onNavigate={handleTabChange} />}
-        {activeTab === 'pos' && <PosScreen />}
+        <div className={activeTab === 'pos' ? 'block' : 'hidden'}>
+          <PosScreen />
+        </div>
         {activeTab === 'inventory' && <InventoryScreen />}
         {activeTab === 'khata' && <KhataScreen />}
         {activeTab === 'vendors' && <VendorKhataView />}
