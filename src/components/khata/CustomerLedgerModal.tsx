@@ -44,30 +44,38 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [invoiceToEdit, setInvoiceToEdit] = useState<Invoice | null>(null);
 
-  // Live Query customer ledger entries sorted chronologically
+  // Live Query customer ledger entries sorted newest-first (matches customerId OR customerName)
   const ledgerEntries = useLiveQuery(
-    () => {
-      if (!customer || !customer.id) return Promise.resolve([]);
-      return db.ledger
-        .where('customerId')
-        .equals(customer.id)
-        .reverse()
-        .sortBy('createdAt');
+    async () => {
+      if (!customer) return [];
+      const targetName = (customer.name || '').trim().toLowerCase();
+      const all = await db.ledger.toArray();
+      return all
+        .filter((entry) => {
+          if (customer.id && entry.customerId === customer.id) return true;
+          return Boolean(targetName && (entry.customerName || '').trim().toLowerCase() === targetName);
+        })
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     },
-    [customer?.id]
+    [customer?.id, customer?.name]
   ) || [];
 
-  // Live Query customer invoices
+  // Live Query customer invoices (matches customerId OR customerName/mobile)
   const customerInvoices = useLiveQuery(
-    () => {
-      if (!customer || !customer.id) return Promise.resolve([]);
-      return db.invoices
-        .where('customerId')
-        .equals(customer.id)
-        .reverse()
-        .sortBy('createdAt');
+    async () => {
+      if (!customer) return [];
+      const targetName = (customer.name || '').trim().toLowerCase();
+      const targetMobile = (customer.mobile || '').trim();
+      const all = await db.invoices.toArray();
+      return all
+        .filter((inv) => {
+          if (customer.id && inv.customerId === customer.id) return true;
+          if (targetMobile && targetMobile !== '0000000000' && (inv.customerMobile || '').trim() === targetMobile) return true;
+          return Boolean(targetName && (inv.customerName || '').trim().toLowerCase() === targetName);
+        })
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     },
-    [customer?.id]
+    [customer?.id, customer?.name, customer?.mobile]
   ) || [];
 
   // Live updated customer record

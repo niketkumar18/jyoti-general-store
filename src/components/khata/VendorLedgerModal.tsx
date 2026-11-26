@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { 
   X, 
@@ -61,6 +61,12 @@ export const VendorLedgerModal: React.FC<VendorLedgerModalProps> = ({
   const [selectedPurchaseEntry, setSelectedPurchaseEntry] = useState<VendorLedgerEntry | null>(null);
   const [entryToEdit, setEntryToEdit] = useState<VendorLedgerEntry | null>(null);
 
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab);
+    }
+  }, [isOpen, initialTab]);
+
   // Live query for current vendor state (so balance updates immediately)
   const currentVendor = useLiveQuery(
     () => {
@@ -70,17 +76,29 @@ export const VendorLedgerModal: React.FC<VendorLedgerModalProps> = ({
     [vendor?.id]
   ) || vendor;
 
-  // Live query for ledger entries for this vendor
+  // Live query for ledger entries for this vendor (matches vendorId OR vendorName/firmName)
   const ledgerEntries = useLiveQuery(
-    () => {
-      if (!vendor || !vendor.id) return Promise.resolve([]);
-      return db.vendorLedger
-        .where('vendorId')
-        .equals(vendor.id)
-        .reverse()
-        .sortBy('createdAt');
+    async () => {
+      if (!currentVendor) return [];
+      const all = await db.vendorLedger.toArray();
+      const nameCandidates = new Set(
+        [
+          currentVendor.name?.trim().toLowerCase(),
+          currentVendor.firmName?.trim().toLowerCase(),
+          currentVendor.firmName && currentVendor.name
+            ? `${currentVendor.firmName.trim()} (${currentVendor.name.trim()})`.toLowerCase()
+            : ''
+        ].filter(Boolean)
+      );
+      return all
+        .filter((entry) => {
+          if (currentVendor.id && entry.vendorId === currentVendor.id) return true;
+          const vName = (entry.vendorName || '').trim().toLowerCase();
+          return Boolean(vName && nameCandidates.has(vName));
+        })
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     },
-    [vendor?.id]
+    [currentVendor?.id, currentVendor?.name, currentVendor?.firmName]
   ) || [];
 
   if (!isOpen || !currentVendor) return null;

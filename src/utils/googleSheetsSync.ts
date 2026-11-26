@@ -1245,7 +1245,7 @@ async function pullInternal(
         }
       }
 
-      if (cleanLedgers.length === 0) {
+      if (cleanLedgers.length === 0 && (!Array.isArray(data.customers) || data.customers.length === 0) && (!Array.isArray(data.invoices) || data.invoices.length === 0)) {
         for (const localLed of allLocalLedgers) {
           if (localLed.id && localLed.syncedToGoogle) {
             await db.ledger.delete(localLed.id);
@@ -1503,11 +1503,17 @@ async function pullInternal(
           (cloudVL.billNumber ? l.billNumber === cloudVL.billNumber : true)
         );
 
+        const matchedVendor = allLocalVendors.find(v => {
+          const target = String(cloudVL.vendorName || '').trim().toLowerCase();
+          const fullLabel = v.firmName ? `${v.firmName.trim()} (${v.name.trim()})`.toLowerCase() : '';
+          return (
+            v.name?.trim().toLowerCase() === target ||
+            v.firmName?.trim().toLowerCase() === target ||
+            (fullLabel && fullLabel === target)
+          );
+        });
+
         if (!existing) {
-          const matchedVendor = allLocalVendors.find(v => {
-            const fullLabel = v.firmName ? `${v.firmName} (${v.name})` : v.name;
-            return v.name === cloudVL.vendorName || fullLabel === cloudVL.vendorName;
-          });
           const newVLEntry = {
             vendorId: matchedVendor?.id || 0,
             vendorName: cloudVL.vendorName,
@@ -1523,10 +1529,12 @@ async function pullInternal(
           };
           const newId = await db.vendorLedger.add(newVLEntry);
           allLocalVL.push({ ...newVLEntry, id: newId });
+        } else if (existing.id && (!existing.vendorId || existing.vendorId === 0) && matchedVendor?.id) {
+          await db.vendorLedger.update(existing.id, { vendorId: matchedVendor.id });
         }
       }
 
-      if (cleanVL.length === 0) {
+      if (cleanVL.length === 0 && (!Array.isArray(data.vendors) || data.vendors.length === 0)) {
         for (const localVL of allLocalVL) {
           if (localVL.id && localVL.syncedToGoogle) {
             await db.vendorLedger.delete(localVL.id);
