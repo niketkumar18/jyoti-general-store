@@ -923,6 +923,10 @@ export function validateWebhookUrl(url?: string): { valid: boolean; error?: stri
   return { valid: true };
 }
 
+function sanitizeVendorLedgersForSync(entries: VendorLedgerEntry[]) {
+  return entries.map(({ billImageUrl: _img, ...rest }) => rest);
+}
+
 /**
  * 1. PUSH: Syncs only pending / unsynced invoices and ledger transactions to Google Sheets
  */
@@ -968,7 +972,7 @@ async function pushPendingInternal(
       sheetId: extractSheetId(sheetDocumentUrl),
       invoices: unsyncedInvoices,
       ledgers: unsyncedLedgers,
-      vendorLedgers: unsyncedVendorLedgers,
+      vendorLedgers: sanitizeVendorLedgersForSync(unsyncedVendorLedgers),
       items: allItems,
       customers: allCustomers,
       vendors: allVendors,
@@ -1759,9 +1763,10 @@ export function syncFullDatabaseToGoogleSheets(
     }
 
     try {
-      // Ping check to verify Webhook URL is alive and accessible
-      const testUrl = `${webhookUrl.trim()}${webhookUrl.includes('?') ? '&' : '?'}action=STATUS&_t=${Date.now()}`;
-      const pingResp = await fetchWithTimeout(testUrl, {}, 5000).catch(() => null);
+      // Verify Webhook URL is alive and running V2 (6-tab) Apps Script
+      const sheetIdParam = encodeURIComponent(extractSheetId(sheetDocumentUrl) || '');
+      const testUrl = `${webhookUrl.trim()}${webhookUrl.includes('?') ? '&' : '?'}action=PULL&sheetId=${sheetIdParam}&_t=${Date.now()}`;
+      const pingResp = await fetchWithTimeout(testUrl, {}, 8000).catch(() => null);
       if (pingResp && !pingResp.ok) {
         if (pingResp.status === 403) {
           throw new Error('Google Apps Script अनुमति त्रुटि (403): कृपया Apps Script में "Who has access" को "Anyone" सेट करें और New version डिप्लॉय करें।');
@@ -1770,6 +1775,12 @@ export function syncFullDatabaseToGoogleSheets(
           throw new Error('Google Apps Script URL नहीं मिला (404): कृपया नया Web App URL बनाएं और DEN सेटिंग्स में पेस्ट करें।');
         }
         throw new Error(`Google Sheets सर्वर से संपर्क नहीं हो सका (HTTP ${pingResp.status})`);
+      }
+      if (pingResp && pingResp.ok) {
+        const pingData = await pingResp.json().catch(() => null);
+        if (pingData && pingData.status === 'online' && !pingData.invoices) {
+          throw new Error('⚠️ Google Sheet में अभी पुराना V1 Apps Script चल रहा है (VendorLedger सपोर्ट नहीं है)। कृपया Settings > Advanced से नया कोड कॉपी करके "Manage deployments > Edit > New version" डिप्लॉय करें।');
+        }
       }
 
       const allInvoices = await db.invoices.toArray();
@@ -1787,7 +1798,7 @@ export function syncFullDatabaseToGoogleSheets(
         customers: allCustomers,
         items: allItems,
         vendors: allVendors,
-        vendorLedgers: allVendorLedgers,
+        vendorLedgers: sanitizeVendorLedgersForSync(allVendorLedgers),
         timestamp: Date.now()
       };
 
