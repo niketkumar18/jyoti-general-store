@@ -685,9 +685,10 @@ function doPost(e) {
       var lastRowVL = sheetVL.getLastRow();
       var existingVLMap = {};
       if (lastRowVL > 1) {
-        var currentVLData = sheetVL.getRange(2, 2, lastRowVL - 1, 6).getValues();
+        var currentVLData = sheetVL.getRange(2, 1, lastRowVL - 1, 8).getValues();
         for (var evl = 0; evl < currentVLData.length; evl++) {
-          var vlK = String(currentVLData[evl][0] || '').trim() + '_' + String(currentVLData[evl][1] || '').trim() + '_' + Number(currentVLData[evl][2] || 0) + '_' + String(currentVLData[evl][5] || '').trim();
+          var bNo = String(currentVLData[evl][6] || '').trim();
+          var vlK = String(currentVLData[evl][1] || '').trim() + '_' + String(currentVLData[evl][2] || '').trim() + '_' + Number(currentVLData[evl][3] || 0) + '_' + (bNo || (String(currentVLData[evl][0] || '').trim() + '_' + String(currentVLData[evl][7] || '').trim()));
           existingVLMap[vlK] = true;
         }
       }
@@ -696,18 +697,22 @@ function doPost(e) {
       payload.vendorLedgers.forEach(function(vl) {
         if (!vl.vendorName) return;
         var vlType = vl.type === 'PURCHASE' ? 'माल खरीदा (PURCHASE)' : 'रुपये चुकाए (PAYMENT)';
-        var vlK = String(vl.vendorName).trim() + '_' + vlType + '_' + Number(vl.amount || 0) + '_' + String(vl.billNumber || '').trim();
+        var formattedDate = new Date(vl.createdAt || Date.now()).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+        var vlBillNo = String(vl.billNumber || '').trim();
+        var vlDesc = String(vl.description || '').trim();
+        var vlK = String(vl.vendorName).trim() + '_' + vlType + '_' + Number(vl.amount || 0) + '_' + (vlBillNo || (formattedDate + '_' + vlDesc));
+        var vlRunBal = (vl.runningBalance !== undefined && vl.runningBalance !== null) ? vl.runningBalance : (vl.balanceAfter || 0);
         if (!existingVLMap[vlK]) {
           vlRowsToAppend.push([
-            new Date(vl.createdAt || Date.now()).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
+            formattedDate,
             vl.vendorName,
             vlType,
             vl.amount,
             vl.paidAmount || 0,
             vl.dueAmount || 0,
-            vl.billNumber || '',
-            vl.description || '',
-            vl.runningBalance || 0
+            vlBillNo,
+            vlDesc,
+            vlRunBal
           ]);
           existingVLMap[vlK] = true;
         }
@@ -1499,7 +1504,10 @@ async function pullInternal(
         );
 
         if (!existing) {
-          const matchedVendor = allLocalVendors.find(v => v.name === cloudVL.vendorName);
+          const matchedVendor = allLocalVendors.find(v => {
+            const fullLabel = v.firmName ? `${v.firmName} (${v.name})` : v.name;
+            return v.name === cloudVL.vendorName || fullLabel === cloudVL.vendorName;
+          });
           const newVLEntry = {
             vendorId: matchedVendor?.id || 0,
             vendorName: cloudVL.vendorName,

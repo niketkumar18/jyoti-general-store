@@ -3,7 +3,7 @@ import { X, Building2, UserCheck, Shield, Phone, MapPin, Tag } from 'lucide-reac
 import type { Vendor } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
-import { syncVendorsToGoogleSheets } from '../../utils/googleSheetsSync';
+import { syncTwoWay, syncVendorsToGoogleSheets } from '../../utils/googleSheetsSync';
 import { db } from '../../db';
 
 interface VendorFormModalProps {
@@ -103,13 +103,15 @@ export const VendorFormModal: React.FC<VendorFormModalProps> = ({
         if (balanceNum > 0) {
           await db.vendorLedger.add({
             vendorId: newId as number,
-            vendorName: firmName.trim() ? `${firmName.trim()} (${displayName})` : displayName,
+            vendorName: displayName,
             type: 'PURCHASE',
             amount: balanceNum,
             paidAmount: 0,
-            balanceAfter: balanceNum,
+            dueAmount: balanceNum,
+            runningBalance: balanceNum,
             paymentMode: 'CASH',
             description: 'शुरुआती पुराना बकाया (Opening Balance Due)',
+            syncedToGoogle: false,
             createdAt: Date.now()
           });
         }
@@ -120,8 +122,10 @@ export const VendorFormModal: React.FC<VendorFormModalProps> = ({
       }
 
       if (settings.googleSheetsUrl) {
-        syncVendorsToGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl)
-          .catch(e => console.error('Failed to sync vendor to Google Sheets:', e));
+        const syncPromise = !vendorToEdit && balanceNum > 0
+          ? syncTwoWay(settings.googleSheetsUrl, settings.googleSheetDocumentUrl)
+          : syncVendorsToGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
+        syncPromise.catch(e => console.error('Failed to sync vendor to Google Sheets:', e));
       }
 
       onClose();

@@ -16,6 +16,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
 import { formatCurrency } from '../../utils/formatters';
 import { playSuccessChime } from '../../utils/audio';
+import { syncTwoWay } from '../../utils/googleSheetsSync';
 
 interface VendorPaymentModalProps {
   isOpen: boolean;
@@ -81,25 +82,26 @@ export const VendorPaymentModal: React.FC<VendorPaymentModalProps> = ({
       });
 
       // 2. Add entry to db.vendorLedger
-      const vendorDisplayName = vendor.firmName 
-        ? `${vendor.firmName} (${vendor.name})` 
-        : vendor.name;
-
       const desc = notes.trim() || 
-        `${paymentMode === 'CASH' ? 'नकद' : paymentMode === 'UPI' ? 'UPI ऑनलाइन' : 'बैंक ट्रांसफर'} भुगतान किया गया`;
+        `${paymentMode === 'CASH' ? 'नकद' : paymentMode === 'UPI' ? 'UPI ऑनलाइन' : 'बैंक ट्रांसफर'} भुगतान किया गया${referenceNo.trim() ? ` (Ref: ${referenceNo.trim()})` : ''}`;
 
       await db.vendorLedger.add({
         vendorId: vendor.id,
-        vendorName: vendorDisplayName,
+        vendorName: vendor.name,
         type: 'PAYMENT',
         amount: numAmount,
         paidAmount: numAmount,
-        balanceAfter: updatedBalance,
+        runningBalance: updatedBalance,
         paymentMode,
-        referenceNo: referenceNo.trim() || undefined,
         description: desc,
+        syncedToGoogle: false,
         createdAt: Date.now()
       });
+
+      if (settings.googleSheetsUrl) {
+        syncTwoWay(settings.googleSheetsUrl, settings.googleSheetDocumentUrl)
+          .catch((err) => console.error('Vendor payment sync error:', err));
+      }
 
       if (settings.enableSound) {
         playSuccessChime();
