@@ -1087,7 +1087,7 @@ async function pullInternal(
     let updatedVendorsCount = 0;
 
     // A. Sync Invoices from Cloud into Local IndexedDB (Deduplicated)
-    if (Array.isArray(data.invoices) && data.invoices.length > 0) {
+    if (Array.isArray(data.invoices)) {
       const allLocalInvoices = await db.invoices.toArray();
 
       // Deduplicate cloud invoices by invoiceNumber (keep latest)
@@ -1184,7 +1184,7 @@ async function pullInternal(
       const nowTs = Date.now();
       for (const localInv of allLocalInvoices) {
         if (!localInv.id) continue;
-        const isFreshLocal = localInv.createdAt && (nowTs - localInv.createdAt < 60000);
+        const isFreshLocal = !localInv.syncedToGoogle && localInv.createdAt && (nowTs - localInv.createdAt < 60000);
         const isSampleInvoice = localInv.invoiceNumber && localInv.invoiceNumber.startsWith('INV-');
         const notInCloud = localInv.invoiceNumber && !cloudInvNums.has(localInv.invoiceNumber.trim());
 
@@ -1195,7 +1195,7 @@ async function pullInternal(
     }
 
     // B. Sync Ledger from Cloud (Deduplicated)
-    if (Array.isArray(data.ledgers) && data.ledgers.length > 0) {
+    if (Array.isArray(data.ledgers)) {
       const allLocalLedgers = await db.ledger.toArray();
       const cleanLedgers: any[] = [];
       const seenLedKeys = new Set<string>();
@@ -1239,10 +1239,18 @@ async function pullInternal(
           newLedgersCount++;
         }
       }
+
+      if (cleanLedgers.length === 0) {
+        for (const localLed of allLocalLedgers) {
+          if (localLed.id && localLed.syncedToGoogle) {
+            await db.ledger.delete(localLed.id);
+          }
+        }
+      }
     }
 
     // C. Sync Customers from Cloud (Google Sheet is Source of Truth)
-    if (Array.isArray(data.customers) && data.customers.length > 0) {
+    if (Array.isArray(data.customers)) {
       const allLocalCust = await db.customers.toArray();
       const cloudCustKeys = new Set<string>();
 
@@ -1287,8 +1295,10 @@ async function pullInternal(
       }
 
       // Remove local customers that were deleted from Google Sheet
+      const nowCustTs = Date.now();
       for (const localC of allLocalCust) {
         if (!localC.id) continue;
+        if (localC.updatedAt && (nowCustTs - localC.updatedAt < 10000)) continue;
         const nameKey = localC.name ? `name:${localC.name.trim().toLowerCase()}` : '';
         const mobKey = localC.mobile && localC.mobile !== '0000000000' ? `mob:${localC.mobile.trim()}` : '';
         const inCloud = (nameKey && cloudCustKeys.has(nameKey)) || (mobKey && cloudCustKeys.has(mobKey));
@@ -1302,7 +1312,7 @@ async function pullInternal(
     }
 
     // D. Sync Inventory Items & Stock from Cloud (Google Sheet is Source of Truth)
-    if (Array.isArray(data.items) && data.items.length > 0) {
+    if (Array.isArray(data.items)) {
       const allLocalItems = await db.items.toArray();
       const cloudItemKeys = new Set<string>();
 
@@ -1379,8 +1389,10 @@ async function pullInternal(
       }
 
       // Remove local items that were deleted from Google Sheet
+      const nowItemTs = Date.now();
       for (const localItem of allLocalItems) {
         if (!localItem.id) continue;
+        if (localItem.updatedAt && (nowItemTs - localItem.updatedAt < 10000)) continue;
         const bc = localItem.barcode ? `bc:${localItem.barcode.trim()}` : '';
         const hi = localItem.nameHi ? `hi:${localItem.nameHi.trim().toLowerCase()}` : '';
         const en = localItem.nameEn ? `en:${localItem.nameEn.trim().toLowerCase()}` : '';
@@ -1393,7 +1405,7 @@ async function pullInternal(
     }
 
     // E. Sync Vendors from Cloud (Google Sheet is Source of Truth)
-    if (Array.isArray(data.vendors) && data.vendors.length > 0) {
+    if (Array.isArray(data.vendors)) {
       const allLocalVendors = await db.vendors.toArray();
       const cloudVendorKeys = new Set<string>();
 
@@ -1442,8 +1454,10 @@ async function pullInternal(
       }
 
       // Remove local vendors that were deleted from Google Sheet
+      const nowVendorTs = Date.now();
       for (const localV of allLocalVendors) {
         if (!localV.id) continue;
+        if (localV.updatedAt && (nowVendorTs - localV.updatedAt < 10000)) continue;
         const nameKey = localV.name ? `name:${localV.name.trim().toLowerCase()}` : '';
         const mobKey = localV.mobile && localV.mobile !== '0000000000' ? `mob:${localV.mobile.trim()}` : '';
         const inCloud = (nameKey && cloudVendorKeys.has(nameKey)) || (mobKey && cloudVendorKeys.has(mobKey));
@@ -1457,7 +1471,7 @@ async function pullInternal(
     }
 
     // F. Sync VendorLedger from Cloud (Deduplicated)
-    if (Array.isArray(data.vendorLedgers) && data.vendorLedgers.length > 0) {
+    if (Array.isArray(data.vendorLedgers)) {
       const allLocalVL = await db.vendorLedger.toArray();
       const allLocalVendors = await db.vendors.toArray();
       const cleanVL: any[] = [];
@@ -1501,6 +1515,14 @@ async function pullInternal(
           };
           const newId = await db.vendorLedger.add(newVLEntry);
           allLocalVL.push({ ...newVLEntry, id: newId });
+        }
+      }
+
+      if (cleanVL.length === 0) {
+        for (const localVL of allLocalVL) {
+          if (localVL.id && localVL.syncedToGoogle) {
+            await db.vendorLedger.delete(localVL.id);
+          }
         }
       }
     }
@@ -1781,162 +1803,117 @@ export function syncFullDatabaseToGoogleSheets(
   });
 }
 
+function postEntityAction(
+  webhookUrl: string | undefined,
+  sheetDocumentUrl: string | undefined,
+  buildPayload: () => Promise<Record<string, any>>
+): Promise<boolean> {
+  if (!webhookUrl) return Promise.resolve(false);
+  const check = validateWebhookUrl(webhookUrl);
+  if (!check.valid) return Promise.resolve(false);
+  return runSerializedSync(async () => {
+    try {
+      const extra = await buildPayload();
+      return await postToAppsScript(
+        webhookUrl,
+        {
+          sheetId: extractSheetId(sheetDocumentUrl),
+          timestamp: Date.now(),
+          ...extra
+        },
+        12000
+      );
+    } catch (err) {
+      console.error('Entity sync failed:', err);
+      return false;
+    }
+  });
+}
+
 /**
  * 4. SYNC ITEMS: Push current inventory items to Google Sheets
  */
-export async function syncItemsToGoogleSheets(
+export function syncItemsToGoogleSheets(
   webhookUrl?: string,
   sheetDocumentUrl?: string
 ): Promise<boolean> {
-  if (!webhookUrl) return false;
-  const check = validateWebhookUrl(webhookUrl);
-  if (!check.valid) return false;
-  try {
-    const items = await db.items.toArray();
-    const payload = {
-      action: 'SYNC_ITEMS',
-      sheetId: extractSheetId(sheetDocumentUrl),
-      items: items,
-      timestamp: Date.now()
-    };
-    return await postToAppsScript(webhookUrl, payload, 12000);
-  } catch (err) {
-    console.error('Failed to sync items to Google Sheets:', err);
-    return false;
-  }
+  return postEntityAction(webhookUrl, sheetDocumentUrl, async () => ({
+    action: 'SYNC_ITEMS',
+    items: await db.items.toArray()
+  }));
 }
 
 /**
  * 5. DELETE ITEM: Remove item from Google Sheets immediately
  */
-export async function deleteItemFromGoogleSheets(
+export function deleteItemFromGoogleSheets(
   webhookUrl: string | undefined,
   item: InventoryItem,
   sheetDocumentUrl?: string
 ): Promise<boolean> {
-  if (!webhookUrl) return false;
-  const check = validateWebhookUrl(webhookUrl);
-  if (!check.valid) return false;
-  try {
-    const remainingItems = await db.items.toArray();
-    const payload = {
-      action: 'DELETE_ITEM',
-      sheetId: extractSheetId(sheetDocumentUrl),
-      barcode: item.barcode || '',
-      nameHi: item.nameHi || '',
-      nameEn: item.nameEn || '',
-      items: remainingItems,
-      timestamp: Date.now()
-    };
-    return await postToAppsScript(webhookUrl, payload, 12000);
-  } catch (err) {
-    console.error('Failed to delete item from Google Sheets:', err);
-    return false;
-  }
+  return postEntityAction(webhookUrl, sheetDocumentUrl, async () => ({
+    action: 'DELETE_ITEM',
+    barcode: item.barcode || '',
+    nameHi: item.nameHi || '',
+    nameEn: item.nameEn || '',
+    items: await db.items.toArray()
+  }));
 }
 
 /**
  * 6. SYNC CUSTOMERS: Push current customers to Google Sheets
  */
-export async function syncCustomersToGoogleSheets(
+export function syncCustomersToGoogleSheets(
   webhookUrl?: string,
   sheetDocumentUrl?: string
 ): Promise<boolean> {
-  if (!webhookUrl) return false;
-  const check = validateWebhookUrl(webhookUrl);
-  if (!check.valid) return false;
-  try {
-    const customers = await db.customers.toArray();
-    const payload = {
-      action: 'SYNC_CUSTOMERS',
-      sheetId: extractSheetId(sheetDocumentUrl),
-      customers: customers,
-      timestamp: Date.now()
-    };
-    return await postToAppsScript(webhookUrl, payload, 12000);
-  } catch (err) {
-    console.error('Failed to sync customers to Google Sheets:', err);
-    return false;
-  }
+  return postEntityAction(webhookUrl, sheetDocumentUrl, async () => ({
+    action: 'SYNC_CUSTOMERS',
+    customers: await db.customers.toArray()
+  }));
 }
 
 /**
  * 7. DELETE CUSTOMER: Remove customer from Google Sheets immediately
  */
-export async function deleteCustomerFromGoogleSheets(
+export function deleteCustomerFromGoogleSheets(
   webhookUrl: string | undefined,
   customer: Customer,
   sheetDocumentUrl?: string
 ): Promise<boolean> {
-  if (!webhookUrl) return false;
-  const check = validateWebhookUrl(webhookUrl);
-  if (!check.valid) return false;
-  try {
-    const remainingCustomers = await db.customers.toArray();
-    const payload = {
-      action: 'DELETE_CUSTOMER',
-      sheetId: extractSheetId(sheetDocumentUrl),
-      name: customer.name || '',
-      mobile: customer.mobile || '',
-      customers: remainingCustomers,
-      timestamp: Date.now()
-    };
-    return await postToAppsScript(webhookUrl, payload, 12000);
-  } catch (err) {
-    console.error('Failed to delete customer from Google Sheets:', err);
-    return false;
-  }
+  return postEntityAction(webhookUrl, sheetDocumentUrl, async () => ({
+    action: 'DELETE_CUSTOMER',
+    name: customer.name || '',
+    mobile: customer.mobile || '',
+    customers: await db.customers.toArray()
+  }));
 }
 
 /**
  * 8. SYNC VENDORS: Push current vendors to Google Sheets
  */
-export async function syncVendorsToGoogleSheets(
+export function syncVendorsToGoogleSheets(
   webhookUrl?: string,
   sheetDocumentUrl?: string
 ): Promise<boolean> {
-  if (!webhookUrl) return false;
-  const check = validateWebhookUrl(webhookUrl);
-  if (!check.valid) return false;
-  try {
-    const vendors = await db.vendors.toArray();
-    const payload = {
-      action: 'SYNC_VENDORS',
-      sheetId: extractSheetId(sheetDocumentUrl),
-      vendors: vendors,
-      timestamp: Date.now()
-    };
-    return await postToAppsScript(webhookUrl, payload, 12000);
-  } catch (err) {
-    console.error('Failed to sync vendors to Google Sheets:', err);
-    return false;
-  }
+  return postEntityAction(webhookUrl, sheetDocumentUrl, async () => ({
+    action: 'SYNC_VENDORS',
+    vendors: await db.vendors.toArray()
+  }));
 }
 
 /**
  * 9. DELETE VENDOR: Remove vendor from Google Sheets immediately
  */
-export async function deleteVendorFromGoogleSheets(
+export function deleteVendorFromGoogleSheets(
   webhookUrl: string | undefined,
   vendor: Vendor,
   sheetDocumentUrl?: string
 ): Promise<boolean> {
-  if (!webhookUrl) return false;
-  const check = validateWebhookUrl(webhookUrl);
-  if (!check.valid) return false;
-  try {
-    const remainingVendors = await db.vendors.toArray();
-    const payload = {
-      action: 'DELETE_VENDOR',
-      sheetId: extractSheetId(sheetDocumentUrl),
-      name: vendor.name || '',
-      mobile: vendor.mobile || '',
-      vendors: remainingVendors,
-      timestamp: Date.now()
-    };
-    return await postToAppsScript(webhookUrl, payload, 12000);
-  } catch (err) {
-    console.error('Failed to delete vendor from Google Sheets:', err);
-    return false;
-  }
+  return postEntityAction(webhookUrl, sheetDocumentUrl, async () => ({
+    action: 'DELETE_VENDOR',
+    name: vendor.name || '',
+    mobile: vendor.mobile || '',
+    vendors: await db.vendors.toArray()
+  }));
 }
