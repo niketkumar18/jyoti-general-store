@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import type { ShopSettings } from '../types';
-import { initialSettings, initializeDatabaseIfEmpty, DEFAULT_GOOGLE_SHEETS_URL, DEFAULT_GOOGLE_SHEET_DOCUMENT_URL, LEGACY_JYOTI_SCRIPT_ID, LEGACY_JYOTI_SHEET_ID } from '../db/seedData';
+import { initialSettings, initializeDatabaseIfEmpty, DEFAULT_GOOGLE_SHEETS_URL, DEFAULT_GOOGLE_SHEET_DOCUMENT_URL, LEGACY_SCRIPT_IDS, LEGACY_JYOTI_SHEET_ID } from '../db/seedData';
 import { db } from '../db';
 import { syncTwoWay, syncPendingToGoogleSheets, syncFullDatabaseToGoogleSheets, forceCloudResetFromGoogleSheets, setupGoogleSheetTemplate } from '../utils/googleSheetsSync';
 
@@ -96,8 +96,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         settingsDirty = true;
       }
 
-      // Ensure active Google Apps Script Web App URL is set (migrate away from legacy hardcoded URL)
-      if (!effective.googleSheetsUrl || effective.googleSheetsUrl.includes(LEGACY_JYOTI_SCRIPT_ID)) {
+      // Ensure active Google Apps Script Web App URL is set (migrate away from legacy hardcoded URLs)
+      if (!effective.googleSheetsUrl || LEGACY_SCRIPT_IDS.some(id => effective.googleSheetsUrl?.includes(id))) {
         effective.googleSheetsUrl = DEFAULT_GOOGLE_SHEETS_URL;
         settingsDirty = true;
       }

@@ -1,5 +1,12 @@
 import { db } from '../db';
 import type { Invoice, Customer, InventoryItem, LedgerEntry, Vendor, VendorLedgerEntry, ShopSettings } from '../types';
+import {
+  createSyncSerializer,
+  sanitizeVendorLedgersForSync,
+  reconcileVendors,
+  reconcileCustomers,
+  matchesVendorLedgerEntry
+} from './syncReconcile';
 
 export interface SyncResult {
   success: boolean;
@@ -13,13 +20,7 @@ export interface SyncResult {
 
 // Module-level mutex so concurrent callers (PaymentModal, SettingsContext, focus/timer, billManager)
 // never read the same `syncedToGoogle: false` rows and POST duplicate entries.
-let syncMutexTail: Promise<unknown> = Promise.resolve();
-
-function runSerializedSync<T>(task: () => Promise<T>): Promise<T> {
-  const next = syncMutexTail.then(task, task);
-  syncMutexTail = next.catch(() => undefined);
-  return next;
-}
+const runSerializedSync = createSyncSerializer();
 
 export interface TwoWaySyncResult {
   success: boolean;
@@ -200,6 +201,13 @@ function resolveSpreadsheet(e, payload) {
   return ss;
 }
 
+function numOrFallback(val, fallback) {
+  if (val !== '' && val !== null && val !== undefined && !isNaN(Number(val))) {
+    return Number(val);
+  }
+  return Number(fallback) || 0;
+}
+
 function parseDateCell(val) {
   if (!val) return Date.now();
   if (val instanceof Date) {
@@ -283,11 +291,11 @@ function doGet(e) {
             invoiceNumber: String(r[1]).trim(),
             customerName: String(r[2] || 'नकद ग्राहक'),
             customerMobile: String(r[3] || ''),
-            subtotal: Number(r[4]) || Number(r[6]) || 0,
+            subtotal: numOrFallback(r[4], r[6]),
             discount: Number(r[5]) || 0,
-            grandTotal: Number(r[6]) || Number(r[4]) || 0,
-            paidAmount: Number(r[7]) || Number(r[5]) || 0,
-            dueAmount: Number(r[8]) || Number(r[6]) || 0,
+            grandTotal: numOrFallback(r[6], r[4]),
+            paidAmount: numOrFallback(r[7], r[5]),
+            dueAmount: numOrFallback(r[8], r[6]),
             paymentMethod: String(r[9] || r[7] || 'CASH'),
             itemsSummary: String(r[10] || r[8] || ''),
             items: parsedItems
@@ -558,7 +566,7 @@ function doPost(e) {
           inv.invoiceNumber,
           inv.customerName || 'नकद ग्राहक',
           inv.customerMobile || '',
-          inv.subtotal || inv.grandTotal,
+          (inv.subtotal !== undefined && inv.subtotal !== null) ? inv.subtotal : inv.grandTotal,
           inv.discount || 0,
           inv.grandTotal,
           inv.paidAmount,
@@ -923,10 +931,6 @@ export function validateWebhookUrl(url?: string): { valid: boolean; error?: stri
   return { valid: true };
 }
 
-function sanitizeVendorLedgersForSync(entries: VendorLedgerEntry[]) {
-  return entries.map(({ billImageUrl: _img, ...rest }) => rest);
-}
-
 /**
  * 1. PUSH: Syncs only pending / unsynced invoices and ledger transactions to Google Sheets
  */
@@ -1141,7 +1145,7 @@ async function pullInternal(
             customerName: cloudInv.customerName || 'नकद ग्राहक',
             customerMobile: cloudInv.customerMobile || '',
             items: items,
-            subtotal: cloudInv.subtotal || cloudInv.grandTotal,
+            subtotal: cloudInv.subtotal ?? cloudInv.grandTotal,
             discount: cloudInv.discount || 0,
             grandTotal: cloudInv.grandTotal,
             paidAmount: cloudInv.paidAmount,
@@ -1156,7 +1160,7 @@ async function pullInternal(
             customerName: cloudInv.customerName || 'नकद ग्राहक',
             customerMobile: cloudInv.customerMobile || '',
             items: items,
-            subtotal: cloudInv.subtotal || cloudInv.grandTotal,
+            subtotal: cloudInv.subtotal ?? cloudInv.grandTotal,
             discount: cloudInv.discount || 0,
             grandTotal: cloudInv.grandTotal,
             paidAmount: cloudInv.paidAmount,
@@ -1262,64 +1266,15 @@ async function pullInternal(
 
     // C. Sync Customers from Cloud (Google Sheet is Source of Truth)
     if (Array.isArray(data.customers)) {
-      const allLocalCust = await db.customers.toArray();
-      const cloudCustKeys = new Set<string>();
-
-      for (const cloudCust of data.customers) {
-        if (!cloudCust.name) continue;
-        const nameTrim = String(cloudCust.name).trim();
-        const mobileTrim = String(cloudCust.mobile || '').trim();
-
-        if (nameTrim) cloudCustKeys.add(`name:${nameTrim.toLowerCase()}`);
-        if (mobileTrim && mobileTrim !== '0000000000') cloudCustKeys.add(`mob:${mobileTrim}`);
-
-        const existing = allLocalCust.find(c => 
-          (mobileTrim && mobileTrim !== '0000000000' && c.mobile?.trim() === mobileTrim) ||
-          (nameTrim && c.name?.trim().toLowerCase() === nameTrim.toLowerCase())
-        );
-
-        if (existing && existing.id) {
-          await db.customers.update(existing.id, {
-            name: nameTrim || existing.name,
-            currentBalance: cloudCust.currentBalance !== undefined ? cloudCust.currentBalance : existing.currentBalance,
-            creditLimit: cloudCust.creditLimit || existing.creditLimit,
-            riskLevel: cloudCust.riskLevel || existing.riskLevel,
-            address: cloudCust.address || existing.address,
-            updatedAt: Date.now()
-          });
-          updatedCustomersCount++;
-        } else if (!existing) {
-          const newCust = {
-            name: nameTrim,
-            mobile: mobileTrim || '0000000000',
-            address: cloudCust.address || '',
-            creditLimit: cloudCust.creditLimit || 2000,
-            currentBalance: cloudCust.currentBalance || 0,
-            riskLevel: cloudCust.riskLevel || 'safe',
-            createdAt: Date.now(),
-            updatedAt: Date.now()
-          };
-          const newId = await db.customers.add(newCust as any);
-          allLocalCust.push({ ...newCust, id: newId } as any);
-          updatedCustomersCount++;
-        }
-      }
-
-      // Remove local customers that were deleted from Google Sheet
-      const nowCustTs = Date.now();
-      for (const localC of allLocalCust) {
-        if (!localC.id) continue;
-        if (localC.updatedAt && (nowCustTs - localC.updatedAt < 10000)) continue;
-        const nameKey = localC.name ? `name:${localC.name.trim().toLowerCase()}` : '';
-        const mobKey = localC.mobile && localC.mobile !== '0000000000' ? `mob:${localC.mobile.trim()}` : '';
-        const inCloud = (nameKey && cloudCustKeys.has(nameKey)) || (mobKey && cloudCustKeys.has(mobKey));
-        if (!inCloud) {
-          await db.customers.delete(localC.id);
+      updatedCustomersCount = await reconcileCustomers(
+        db.customers,
+        data.customers,
+        async (localC) => {
           if (localC.name) {
             await db.ledger.where('customerName').equals(localC.name).delete().catch(() => {});
           }
         }
-      }
+      );
     }
 
     // D. Sync Inventory Items & Stock from Cloud (Google Sheet is Source of Truth)
@@ -1417,68 +1372,15 @@ async function pullInternal(
 
     // E. Sync Vendors from Cloud (Google Sheet is Source of Truth)
     if (Array.isArray(data.vendors)) {
-      const allLocalVendors = await db.vendors.toArray();
-      const cloudVendorKeys = new Set<string>();
-
-      for (const cloudV of data.vendors) {
-        if (!cloudV.name) continue;
-        const nameTrim = String(cloudV.name).trim();
-        const mobileTrim = String(cloudV.mobile || '').trim();
-
-        if (nameTrim) cloudVendorKeys.add(`name:${nameTrim.toLowerCase()}`);
-        if (mobileTrim && mobileTrim !== '0000000000') cloudVendorKeys.add(`mob:${mobileTrim}`);
-
-        const existing = allLocalVendors.find(v => 
-          (mobileTrim && mobileTrim !== '0000000000' && v.mobile?.trim() === mobileTrim) ||
-          (nameTrim && v.name?.trim().toLowerCase() === nameTrim.toLowerCase())
-        );
-
-        if (existing && existing.id) {
-          await db.vendors.update(existing.id, {
-            name: nameTrim || existing.name,
-            currentBalance: cloudV.currentBalance !== undefined ? cloudV.currentBalance : existing.currentBalance,
-            totalPurchased: cloudV.totalPurchased !== undefined ? cloudV.totalPurchased : existing.totalPurchased,
-            totalPaid: cloudV.totalPaid !== undefined ? cloudV.totalPaid : existing.totalPaid,
-            firmName: cloudV.firmName || existing.firmName,
-            category: cloudV.category || existing.category,
-            address: cloudV.address || existing.address,
-            updatedAt: Date.now()
-          });
-          updatedVendorsCount++;
-        } else if (!existing) {
-          const newV = {
-            name: nameTrim,
-            firmName: cloudV.firmName || '',
-            mobile: mobileTrim || '',
-            address: cloudV.address || '',
-            category: cloudV.category || 'general',
-            currentBalance: cloudV.currentBalance || 0,
-            totalPurchased: cloudV.totalPurchased || 0,
-            totalPaid: cloudV.totalPaid || 0,
-            createdAt: Date.now(),
-            updatedAt: Date.now()
-          };
-          const newId = await db.vendors.add(newV as any);
-          allLocalVendors.push({ ...newV, id: newId } as any);
-          updatedVendorsCount++;
-        }
-      }
-
-      // Remove local vendors that were deleted from Google Sheet
-      const nowVendorTs = Date.now();
-      for (const localV of allLocalVendors) {
-        if (!localV.id) continue;
-        if (localV.updatedAt && (nowVendorTs - localV.updatedAt < 10000)) continue;
-        const nameKey = localV.name ? `name:${localV.name.trim().toLowerCase()}` : '';
-        const mobKey = localV.mobile && localV.mobile !== '0000000000' ? `mob:${localV.mobile.trim()}` : '';
-        const inCloud = (nameKey && cloudVendorKeys.has(nameKey)) || (mobKey && cloudVendorKeys.has(mobKey));
-        if (!inCloud) {
-          await db.vendors.delete(localV.id);
+      updatedVendorsCount = await reconcileVendors(
+        db.vendors,
+        data.vendors,
+        async (localV) => {
           if (localV.name) {
             await db.vendorLedger.where('vendorName').equals(localV.name).delete().catch(() => {});
           }
         }
-      }
+      );
     }
 
     // F. Sync VendorLedger from Cloud (Deduplicated)
@@ -1506,18 +1408,14 @@ async function pullInternal(
           l.vendorName === cloudVL.vendorName &&
           l.type === cloudVL.type &&
           Number(l.amount) === Number(cloudVL.amount) &&
-          (cloudVL.billNumber ? l.billNumber === cloudVL.billNumber : true)
+          (cloudVL.billNumber
+            ? l.billNumber === cloudVL.billNumber
+            : (l.description || '') === (cloudVL.description || '') && Math.abs((l.createdAt || 0) - parsedCreatedAt) < 5000)
         );
 
-        const matchedVendor = allLocalVendors.find(v => {
-          const target = String(cloudVL.vendorName || '').trim().toLowerCase();
-          const fullLabel = v.firmName ? `${v.firmName.trim()} (${v.name.trim()})`.toLowerCase() : '';
-          return (
-            v.name?.trim().toLowerCase() === target ||
-            v.firmName?.trim().toLowerCase() === target ||
-            (fullLabel && fullLabel === target)
-          );
-        });
+        const matchedVendor = allLocalVendors.find(v =>
+          matchesVendorLedgerEntry(v, { vendorId: 0, vendorName: cloudVL.vendorName })
+        );
 
         if (!existing) {
           const newVLEntry = {

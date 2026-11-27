@@ -21,6 +21,7 @@ import { db } from '../../db';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { CreditBadge } from '../common/CreditBadge';
 import { openWhatsAppReminder } from '../../utils/whatsapp';
+import { matchesCustomerLedgerEntry } from '../../utils/syncReconcile';
 import { ReceivePaymentModal } from './ReceivePaymentModal';
 import { InvoiceViewModal } from '../bill/InvoiceViewModal';
 import { CustomerBillEditModal } from '../bill/CustomerBillEditModal';
@@ -48,13 +49,9 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
   const ledgerEntries = useLiveQuery(
     async () => {
       if (!customer) return [];
-      const targetName = (customer.name || '').trim().toLowerCase();
       const all = await db.ledger.toArray();
       return all
-        .filter((entry) => {
-          if (customer.id && entry.customerId === customer.id) return true;
-          return Boolean(targetName && (entry.customerName || '').trim().toLowerCase() === targetName);
-        })
+        .filter((entry) => matchesCustomerLedgerEntry(customer, entry))
         .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     },
     [customer?.id, customer?.name]

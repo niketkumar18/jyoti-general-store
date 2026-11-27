@@ -1,0 +1,362 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {
+  createSyncSerializer,
+  findUnclaimedContactMatch,
+  matchesCustomerLedgerEntry,
+  matchesVendorLedgerEntry,
+  reconcileCustomers,
+  reconcileVendors,
+  sanitizeVendorLedgersForSync,
+  type ReconcileStore
+} from '../src/utils/syncReconcile.ts';
+import type { Customer, Vendor, VendorLedgerEntry } from '../src/types';
+
+function createMemoryStore<T extends { id?: number; updatedAt?: number }>(initial: T[] = []): ReconcileStore<T> & { rows: T[] } {
+  let nextId = initial.reduce((max, r) => Math.max(max, r.id || 0), 0) + 1;
+  const rows = initial.map((r) => ({ ...r }));
+  return {
+    rows,
+    async toArray() {
+      return rows.map((r) => ({ ...r }));
+    },
+    async add(row) {
+      const id = nextId++;
+      rows.push({ ...(row as T), id });
+      return id;
+    },
+    async update(id, patch) {
+      const idx = rows.findIndex((r) => r.id === id);
+      if (idx >= 0) rows[idx] = { ...rows[idx], ...patch };
+    },
+    async delete(id) {
+      const idx = rows.findIndex((r) => r.id === id);
+      if (idx >= 0) rows.splice(idx, 1);
+    }
+  };
+}
+
+test('reconcileVendors keeps separate suppliers that share the same mobile number', async () => {
+  const store = createMemoryStore<Vendor>([
+    {
+      id: 1,
+      name: 'Nilesh ji',
+      firmName: 'Kanhalal',
+      mobile: '8765456789',
+      category: 'Sweets and snack',
+      currentBalance: 10828,
+      totalPurchased: 20008,
+      totalPaid: 9180,
+      createdAt: 1000,
+      updatedAt: 1000
+    }
+  ]);
+
+  await reconcileVendors(
+    store,
+    [
+      {
+        name: 'Nilesh ji',
+        firmName: 'Kanhalal',
+        mobile: '8765456789',
+        category: 'Sweets and snack',
+        currentBalance: 10828,
+        totalPurchased: 20008,
+        totalPaid: 9180
+      },
+      {
+        name: 'Charan',
+        firmName: 'Campa cola',
+        mobile: '8765456789',
+        category: 'Soft drinks',
+        currentBalance: 0,
+        totalPurchased: 0,
+        totalPaid: 0
+      }
+    ],
+    undefined,
+    50_000
+  );
+
+  assert.equal(store.rows.length, 2);
+  const nilesh = store.rows.find((v) => v.name === 'Nilesh ji');
+  const charan = store.rows.find((v) => v.name === 'Charan');
+  assert.ok(nilesh);
+  assert.equal(nilesh.firmName, 'Kanhalal');
+  assert.equal(nilesh.currentBalance, 10828);
+  assert.ok(charan);
+  assert.equal(charan.firmName, 'Campa cola');
+  assert.equal(charan.currentBalance, 0);
+});
+
+test('reconcileVendors heals previously duplicated rows when cloud has distinct suppliers', async () => {
+  const store = createMemoryStore<Vendor>([
+    { id: 1, name: 'Charan', firmName: 'Campa cola', mobile: '8765456789', currentBalance: 0, createdAt: 1000, updatedAt: 1000 },
+    { id: 2, name: 'Charan', firmName: 'Campa cola', mobile: '8765456789', currentBalance: 0, createdAt: 1000, updatedAt: 1000 }
+  ]);
+
+  await reconcileVendors(
+    store,
+    [
+      { name: 'Nilesh ji', firmName: 'Kanhalal', mobile: '8765456789', currentBalance: 10828, totalPurchased: 20008, totalPaid: 9180 },
+      { name: 'Charan', firmName: 'Campa cola', mobile: '8765456789', currentBalance: 0, totalPurchased: 0, totalPaid: 0 }
+    ],
+    undefined,
+    50_000
+  );
+
+  assert.equal(store.rows.length, 2);
+  assert.equal(store.rows.filter((v) => v.name === 'Charan').length, 1);
+  assert.equal(store.rows.find((v) => v.name === 'Nilesh ji')?.firmName, 'Kanhalal');
+});
+
+test('reconcileCustomers keeps distinct customers sharing a phone and cleans stale records on empty sheet', async () => {
+  const store = createMemoryStore<Customer>([
+    { id: 1, name: 'Amit', mobile: '9999999999', creditLimit: 2000, currentBalance: 500, riskLevel: 'safe', createdAt: 1000, updatedAt: 1000 }
+  ]);
+
+  await reconcileCustomers(
+    store,
+    [
+      { name: 'Amit', mobile: '9999999999', currentBalance: 500 },
+      { name: 'Sumit', mobile: '9999999999', currentBalance: 1200 }
+    ],
+    undefined,
+    50_000
+  );
+  assert.equal(store.rows.length, 2);
+  assert.equal(store.rows.find((c) => c.name === 'Amit')?.currentBalance, 500);
+  assert.equal(store.rows.find((c) => c.name === 'Sumit')?.currentBalance, 1200);
+
+  // Add a fresh local customer (< 10s old) and simulate empty sheet after >10s: stale rows are cleared, fresh kept
+  const freshId = await store.add({
+    name: 'Fresh Local',
+    mobile: '8888888888',
+    creditLimit: 2000,
+    currentBalance: 0,
+    riskLevel: 'safe',
+    createdAt: 62_000,
+    updatedAt: 62_000
+  });
+  await reconcileCustomers(store, [], undefined, 65_000);
+  assert.deepEqual(store.rows.map((r) => r.id), [freshId]);
+});
+
+test('findUnclaimedContactMatch refuses to overwrite a named record when only mobile matches', () => {
+  const match = findUnclaimedContactMatch(
+    [{ id: 1, name: 'Nilesh ji', firmName: 'Kanhalal', mobile: '8765456789' }],
+    new Set(),
+    'Charan',
+    '8765456789',
+    'Campa cola'
+  );
+  assert.equal(match, undefined);
+});
+
+test('matchesVendorLedgerEntry and matchesCustomerLedgerEntry handle orphaned synced IDs and firm labels', () => {
+  const vendor = { id: 4, name: 'Nilesh ji', firmName: 'Kanhalal' };
+  assert.equal(matchesVendorLedgerEntry(vendor, { vendorId: 4, vendorName: 'Other' }), true);
+  assert.equal(matchesVendorLedgerEntry(vendor, { vendorId: 0, vendorName: 'Nilesh ji' }), true);
+  assert.equal(matchesVendorLedgerEntry(vendor, { vendorId: 0, vendorName: 'Kanhalal (Nilesh ji)' }), true);
+  assert.equal(matchesVendorLedgerEntry(vendor, { vendorId: 0, vendorName: 'Charan' }), false);
+
+  const customer = { id: 7, name: 'Ramesh' };
+  assert.equal(matchesCustomerLedgerEntry(customer, { customerId: 7, customerName: 'X' }), true);
+  assert.equal(matchesCustomerLedgerEntry(customer, { customerId: 0, customerName: ' ramesh ' }), true);
+  assert.equal(matchesCustomerLedgerEntry(customer, { customerId: 0, customerName: 'Suresh' }), false);
+});
+
+test('createSyncSerializer prevents overlapping calls from posting the same unsynced record twice', async () => {
+  const runSerialized = createSyncSerializer();
+  const rows = [{ id: 1, syncedToGoogle: false }];
+  let postCount = 0;
+
+  async function pushOnce() {
+    return runSerialized(async () => {
+      const unsynced = rows.filter((r) => !r.syncedToGoogle);
+      if (unsynced.length === 0) return 0;
+      await new Promise((r) => setTimeout(r, 20));
+      postCount++;
+      unsynced.forEach((r) => { r.syncedToGoogle = true; });
+      return unsynced.length;
+    });
+  }
+
+  const [first, second] = await Promise.all([pushOnce(), pushOnce()]);
+  assert.equal(postCount, 1);
+  assert.equal(first, 1);
+  assert.equal(second, 0);
+});
+
+test('sanitizeVendorLedgersForSync strips billImageUrl without mutating source objects', () => {
+  const entry: VendorLedgerEntry = {
+    id: 1,
+    vendorId: 2,
+    vendorName: 'Nilesh ji',
+    type: 'PURCHASE',
+    amount: 4880,
+    paidAmount: 1000,
+    dueAmount: 3880,
+    description: 'Sweets',
+    runningBalance: 3880,
+    billImageUrl: 'data:image/jpeg;base64,HUGE_STRING',
+    createdAt: 1234
+  };
+  const sanitized = sanitizeVendorLedgersForSync([entry]);
+  assert.equal('billImageUrl' in sanitized[0], false);
+  assert.equal(entry.billImageUrl, 'data:image/jpeg;base64,HUGE_STRING');
+});
+
+test('GOOGLE_APPS_SCRIPT_TEMPLATE writes VendorLedger, prevents duplicates, and preserves 0 dueAmount on CASH bills', () => {
+  const syncSrc = fs.readFileSync(new URL('../src/utils/googleSheetsSync.ts', import.meta.url), 'utf8');
+  const match = syncSrc.match(/export const GOOGLE_APPS_SCRIPT_TEMPLATE = `([\s\S]*?)\n`;/);
+  assert.ok(match);
+
+  // Minimal in-memory Google Apps Script runtime mock
+  const sheets = new Map<string, any[][]>();
+  let ssName = 'Untitled spreadsheet';
+
+  function makeSheet(name: string) {
+    if (!sheets.has(name)) sheets.set(name, []);
+    let currentName = name;
+    const api = {
+      getName: () => currentName,
+      setName: (next: string) => {
+        const data = sheets.get(currentName) || [];
+        sheets.delete(currentName);
+        currentName = next;
+        sheets.set(next, data);
+      },
+      getLastRow: () => (sheets.get(currentName) || []).length,
+      getLastColumn: () => {
+        const rows = sheets.get(currentName) || [];
+        return rows.reduce((m, r) => Math.max(m, r.length), 0);
+      },
+      appendRow: (row: any[]) => {
+        sheets.get(currentName)!.push([...row]);
+      },
+      clear: () => {
+        sheets.set(currentName, []);
+      },
+      clearContents: () => {
+        sheets.set(currentName, []);
+      },
+      getRange: (r: number, c: number, numRows: number, numCols: number) => ({
+        getValues: () => {
+          const data = sheets.get(currentName) || [];
+          const out: any[][] = [];
+          for (let i = 0; i < numRows; i++) {
+            const row = data[r - 1 + i] || [];
+            const slice: any[] = [];
+            for (let j = 0; j < numCols; j++) {
+              slice.push(row[c - 1 + j] !== undefined ? row[c - 1 + j] : '');
+            }
+            out.push(slice);
+          }
+          return out;
+        },
+        setValues: (vals: any[][]) => {
+          const data = sheets.get(currentName)!;
+          for (let i = 0; i < vals.length; i++) {
+            const targetRowIdx = r - 1 + i;
+            while (data.length <= targetRowIdx) data.push([]);
+            for (let j = 0; j < vals[i].length; j++) {
+              data[targetRowIdx][c - 1 + j] = vals[i][j];
+            }
+          }
+        }
+      }),
+      deleteRow: (rowIndex1Based: number) => {
+        sheets.get(currentName)!.splice(rowIndex1Based - 1, 1);
+      }
+    };
+    return api;
+  }
+
+  const ssMock = {
+    getName: () => ssName,
+    setName: (n: string) => { ssName = n; },
+    getUrl: () => 'https://docs.google.com/spreadsheets/d/test-sheet/edit',
+    getSheetByName: (n: string) => (sheets.has(n) ? makeSheet(n) : null),
+    insertSheet: (n: string) => makeSheet(n)
+  };
+
+  const sandbox = {
+    SpreadsheetApp: {
+      getActiveSpreadsheet: () => ssMock,
+      openById: () => ssMock
+    },
+    ContentService: {
+      MimeType: { JSON: 'application/json' },
+      createTextOutput: (txt: string) => ({
+        setMimeType: () => ({ getContent: () => txt })
+      })
+    },
+    LockService: {
+      getScriptLock: () => ({
+        waitLock: () => {},
+        releaseLock: () => {}
+      })
+    },
+    Logger: { log: () => {} }
+  };
+
+  const fn = new Function(
+    'SpreadsheetApp',
+    'ContentService',
+    'LockService',
+    'Logger',
+    `${match[1]}; return { doGet, doPost, setupAllTabsNow };`
+  );
+  const gas = fn(sandbox.SpreadsheetApp, sandbox.ContentService, sandbox.LockService, sandbox.Logger);
+
+  // 1. Setup clean template creates 6 tabs + dashboard with headers only (0 data rows)
+  gas.setupAllTabsNow();
+  assert.equal(sheets.get('Invoices')!.length, 1);
+  assert.equal(sheets.get('VendorLedger')!.length, 1);
+
+  // 2. doPost writes CASH invoice (dueAmount = 0) + Vendors + VendorLedger (PURCHASE & PAYMENT)
+  const postPayload = {
+    action: 'SYNC_FULL',
+    invoices: [
+      {
+        invoiceNumber: 'MJ/SL/674',
+        customerName: 'Walk-in',
+        subtotal: 700,
+        discount: 0,
+        grandTotal: 700,
+        paidAmount: 700,
+        dueAmount: 0,
+        paymentMethod: 'CASH',
+        items: [{ nameEn: 'Kaju Katli', nameHi: 'Kaju Katli', unit: 'KG', quantity: 1, unitPrice: 700 }],
+        createdAt: 1795695670000
+      }
+    ],
+    vendors: [
+      { name: 'Nilesh ji', firmName: 'Kanhalal', mobile: '8765456789', currentBalance: 3880, totalPurchased: 4880, totalPaid: 1000 },
+      { name: 'Charan', firmName: 'Campa cola', mobile: '8765456789', currentBalance: 0, totalPurchased: 0, totalPaid: 0 }
+    ],
+    vendorLedgers: [
+      { vendorName: 'Nilesh ji', type: 'PURCHASE', amount: 4880, paidAmount: 0, dueAmount: 4880, billNumber: 'BILL-1', description: 'Sweets', runningBalance: 4880, createdAt: 1795695600000 },
+      { vendorName: 'Nilesh ji', type: 'PAYMENT', amount: 1000, paidAmount: 1000, dueAmount: 0, description: 'Cash paid', runningBalance: 3880, createdAt: 1795695650000 },
+      { vendorName: 'Nilesh ji', type: 'PAYMENT', amount: 1000, paidAmount: 1000, dueAmount: 0, description: 'Second cash paid', runningBalance: 2880, createdAt: 1795695690000 }
+    ]
+  };
+  gas.doPost({ postData: { contents: JSON.stringify(postPayload) } });
+  // Re-posting identical payload must not duplicate rows
+  gas.doPost({ postData: { contents: JSON.stringify(postPayload) } });
+
+  assert.equal(sheets.get('Invoices')!.length, 2); // header + 1 invoice
+  assert.equal(sheets.get('Vendors')!.length, 3); // header + 2 vendors
+  assert.equal(sheets.get('VendorLedger')!.length, 4); // header + 1 purchase + 2 distinct payments
+
+  // 3. doGet PULL returns exact 0 dueAmount and all 3 VendorLedger entries
+  const pullRes = JSON.parse(gas.doGet({ parameter: { action: 'PULL' } }).getContent());
+  assert.equal(pullRes.status, 'success');
+  assert.equal(pullRes.invoices[0].dueAmount, 0);
+  assert.equal(pullRes.invoices[0].paidAmount, 700);
+  assert.equal(pullRes.vendors.length, 2);
+  assert.equal(pullRes.vendorLedgers.length, 3);
+  assert.equal(pullRes.vendorLedgers[1].runningBalance, 3880);
+});

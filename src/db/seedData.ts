@@ -2,10 +2,11 @@ import { db } from './index';
 import type { InventoryItem, Customer, ShopSettings, Vendor } from '../types';
 
 export const DEFAULT_GOOGLE_SHEETS_URL =
-  'https://script.google.com/macros/s/AKfycbw4sp2mUWdeJGJ0o7d43l3Bst1WiTidzt8vnQt96UdQ-w7dbJ0lbyQ7CpqMAt69EtKp8Q/exec';
+  'https://script.google.com/macros/s/AKfycby_s5N-5quHZNzSzEn5xu25ZHiuBBGNBPrvVIy10J5FgSThUbtaQ3At_-vnfCcrIneJ/exec';
 export const DEFAULT_GOOGLE_SHEET_DOCUMENT_URL = '';
 
 export const LEGACY_JYOTI_SCRIPT_ID = 'AKfycbzPkVZvXdW3';
+export const LEGACY_SCRIPT_IDS = [LEGACY_JYOTI_SCRIPT_ID, 'AKfycbw4sp2mUWde'];
 export const LEGACY_JYOTI_SHEET_ID = '1_RZUvzdgP4TUIVl0M0DyUTyyIgjkSmQ_nhlvgm781N0';
 
 export const initialSettings: ShopSettings = {

@@ -32,6 +32,7 @@ import { db } from '../../db';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { openWhatsAppVendorLedger } from '../../utils/whatsapp';
 import { exportVendorKhataToCsv } from '../../utils/excelExport';
+import { matchesVendorLedgerEntry } from '../../utils/syncReconcile';
 import { VendorPaymentModal } from './VendorPaymentModal';
 import { VendorPurchaseModal } from './VendorPurchaseModal';
 import { InvoiceViewModal } from '../bill/InvoiceViewModal';
@@ -81,21 +82,8 @@ export const VendorLedgerModal: React.FC<VendorLedgerModalProps> = ({
     async () => {
       if (!currentVendor) return [];
       const all = await db.vendorLedger.toArray();
-      const nameCandidates = new Set(
-        [
-          currentVendor.name?.trim().toLowerCase(),
-          currentVendor.firmName?.trim().toLowerCase(),
-          currentVendor.firmName && currentVendor.name
-            ? `${currentVendor.firmName.trim()} (${currentVendor.name.trim()})`.toLowerCase()
-            : ''
-        ].filter(Boolean)
-      );
       return all
-        .filter((entry) => {
-          if (currentVendor.id && entry.vendorId === currentVendor.id) return true;
-          const vName = (entry.vendorName || '').trim().toLowerCase();
-          return Boolean(vName && nameCandidates.has(vName));
-        })
+        .filter((entry) => matchesVendorLedgerEntry(currentVendor, entry))
         .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     },
     [currentVendor?.id, currentVendor?.name, currentVendor?.firmName]
