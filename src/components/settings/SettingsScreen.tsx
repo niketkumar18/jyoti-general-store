@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { 
   Settings, 
@@ -22,24 +22,51 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
 import { GOOGLE_APPS_SCRIPT_TEMPLATE } from '../../utils/googleSheetsSync';
 import { db } from '../../db';
+import { initialSettings, TARGET_GOOGLE_SHEET_DOCUMENT_URL } from '../../db/seedData';
 
 export const SettingsScreen: React.FC = () => {
   const { language, t } = useLanguage();
   const { settings, updateSettings, isSyncing, syncNow, syncFullNow, forceResetFromCloud, createSheetTemplate, cleanDuplicatesNow } = useSettings();
 
-  const [formData, setFormData] = useState({ ...settings });
+  const isDirtyRef = useRef(false);
+  const [formData, setFormData] = useState<typeof settings>({
+    ...initialSettings,
+    ...settings,
+    googleSheetDocumentUrl: settings.googleSheetDocumentUrl || TARGET_GOOGLE_SHEET_DOCUMENT_URL
+  });
+  const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [copiedScript, setCopiedScript] = useState(false);
   const [syncStatusMsg, setSyncStatusMsg] = useState<string | null>(null);
 
+  // Sync settings into formData when settings load from Dexie, unless user is actively editing
   useEffect(() => {
-    setFormData((prev) => ({
-      ...prev,
-      googleSheetsUrl: prev.googleSheetsUrl || settings.googleSheetsUrl,
-      googleSheetDocumentUrl: prev.googleSheetDocumentUrl || settings.googleSheetDocumentUrl
-    }));
-  }, [settings.googleSheetsUrl, settings.googleSheetDocumentUrl]);
+    if (!isDirtyRef.current) {
+      setFormData((prev) => ({
+        ...initialSettings,
+        ...settings,
+        // Preserve user edits if any
+        googleSheetDocumentUrl: settings.googleSheetDocumentUrl || prev.googleSheetDocumentUrl || TARGET_GOOGLE_SHEET_DOCUMENT_URL
+      }));
+    }
+  }, [
+    settings.shopName,
+    settings.shopNameHi,
+    settings.ownerName,
+    settings.mobile,
+    settings.upiId,
+    settings.address,
+    settings.tagline,
+    settings.gstin,
+    settings.googleSheetsUrl,
+    settings.googleSheetDocumentUrl
+  ]);
+
+  const updateField = (field: keyof typeof settings, val: any) => {
+    isDirtyRef.current = true;
+    setFormData((prev) => ({ ...prev, [field]: val }));
+  };
 
   const handleManualSync = async () => {
     setSyncStatusMsg(null);
@@ -103,9 +130,23 @@ export const SettingsScreen: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    await updateSettings(formData);
-    setSaveSuccess(true);
-    setTimeout(() => setSaveSuccess(false), 2500);
+    setIsSaving(true);
+    try {
+      const toSave = {
+        ...formData,
+        googleSheetDocumentUrl: formData.googleSheetDocumentUrl?.trim() || TARGET_GOOGLE_SHEET_DOCUMENT_URL
+      };
+      await updateSettings(toSave);
+      isDirtyRef.current = false;
+      setFormData(toSave);
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 5000);
+    } catch (err: any) {
+      setSyncStatusMsg('त्रुटि: ' + (err?.message || 'सेटिंग्स सुरक्षित करने में विफल'));
+      setTimeout(() => setSyncStatusMsg(null), 5000);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   // Full Database Backup to JSON file
@@ -202,9 +243,10 @@ export const SettingsScreen: React.FC = () => {
                 type="text"
                 required
                 value={formData.shopNameHi || formData.shopName}
-                onChange={(e) =>
-                  setFormData({ ...formData, shopNameHi: e.target.value, shopName: e.target.value })
-                }
+                onChange={(e) => {
+                  updateField('shopNameHi', e.target.value);
+                  updateField('shopName', e.target.value);
+                }}
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-semibold focus:ring-2 focus:ring-emerald-500"
               />
             </div>
@@ -216,7 +258,7 @@ export const SettingsScreen: React.FC = () => {
               <input
                 type="text"
                 value={formData.ownerName}
-                onChange={(e) => setFormData({ ...formData, ownerName: e.target.value })}
+                onChange={(e) => updateField('ownerName', e.target.value)}
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500"
               />
             </div>
@@ -229,7 +271,7 @@ export const SettingsScreen: React.FC = () => {
                 type="tel"
                 required
                 value={formData.mobile}
-                onChange={(e) => setFormData({ ...formData, mobile: e.target.value })}
+                onChange={(e) => updateField('mobile', e.target.value)}
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono focus:ring-2 focus:ring-emerald-500"
               />
             </div>
@@ -241,7 +283,7 @@ export const SettingsScreen: React.FC = () => {
               <input
                 type="text"
                 value={formData.tagline}
-                onChange={(e) => setFormData({ ...formData, tagline: e.target.value })}
+                onChange={(e) => updateField('tagline', e.target.value)}
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500"
               />
             </div>
@@ -253,7 +295,7 @@ export const SettingsScreen: React.FC = () => {
               <input
                 type="text"
                 value={formData.address}
-                onChange={(e) => setFormData({ ...formData, address: e.target.value })}
+                onChange={(e) => updateField('address', e.target.value)}
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500"
               />
             </div>
@@ -265,7 +307,7 @@ export const SettingsScreen: React.FC = () => {
               <input
                 type="text"
                 value={formData.gstin || ''}
-                onChange={(e) => setFormData({ ...formData, gstin: e.target.value })}
+                onChange={(e) => updateField('gstin', e.target.value)}
                 placeholder="22AAAAA0000A1Z5"
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono focus:ring-2 focus:ring-emerald-500"
               />
@@ -281,7 +323,7 @@ export const SettingsScreen: React.FC = () => {
                 step="any"
                 value={formData.defaultCreditLimit}
                 onChange={(e) =>
-                  setFormData({ ...formData, defaultCreditLimit: parseFloat(e.target.value) || 2000 })
+                  updateField('defaultCreditLimit', parseFloat(e.target.value) || 2000)
                 }
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-bold text-emerald-800 focus:ring-2 focus:ring-emerald-500"
               />
@@ -306,7 +348,7 @@ export const SettingsScreen: React.FC = () => {
                   type="text"
                   required
                   value={formData.upiId}
-                  onChange={(e) => setFormData({ ...formData, upiId: e.target.value })}
+                  onChange={(e) => updateField('upiId', e.target.value)}
                   placeholder="उदा. 9876543210@paytm या shop@okhdfcbank"
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500"
                 />
@@ -325,7 +367,7 @@ export const SettingsScreen: React.FC = () => {
                   {formData.qrCodeImageUrl && (
                     <button
                       type="button"
-                      onClick={() => setFormData({ ...formData, qrCodeImageUrl: undefined })}
+                      onClick={() => updateField('qrCodeImageUrl', undefined)}
                       className="text-[11px] font-bold text-rose-600 hover:text-rose-800 flex items-center gap-0.5 cursor-pointer"
                     >
                       <Trash2 className="w-3 h-3" />
@@ -343,10 +385,7 @@ export const SettingsScreen: React.FC = () => {
                       const reader = new FileReader();
                       reader.onload = (event) => {
                         if (event.target?.result) {
-                          setFormData({
-                            ...formData,
-                            qrCodeImageUrl: event.target.result as string
-                          });
+                          updateField('qrCodeImageUrl', event.target.result as string);
                         }
                       };
                       reader.readAsDataURL(file);
@@ -393,10 +432,7 @@ export const SettingsScreen: React.FC = () => {
               <select
                 value={formData.thermalPaperWidth}
                 onChange={(e) =>
-                  setFormData({
-                    ...formData,
-                    thermalPaperWidth: e.target.value as '58mm' | '80mm'
-                  })
+                  updateField('thermalPaperWidth', e.target.value as '58mm' | '80mm')
                 }
                 className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold text-slate-800 focus:ring-2 focus:ring-emerald-500"
               >
@@ -410,7 +446,7 @@ export const SettingsScreen: React.FC = () => {
                 type="checkbox"
                 id="enableSound"
                 checked={formData.enableSound}
-                onChange={(e) => setFormData({ ...formData, enableSound: e.target.checked })}
+                onChange={(e) => updateField('enableSound', e.target.checked)}
                 className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500"
               />
               <label htmlFor="enableSound" className="text-xs font-semibold text-slate-700 cursor-pointer flex items-center gap-1.5">
@@ -551,7 +587,7 @@ export const SettingsScreen: React.FC = () => {
                   <input
                     type="url"
                     value={formData.googleSheetDocumentUrl || ''}
-                    onChange={(e) => setFormData({ ...formData, googleSheetDocumentUrl: e.target.value })}
+                    onChange={(e) => updateField('googleSheetDocumentUrl', e.target.value)}
                     placeholder="https://docs.google.com/spreadsheets/d/.../edit"
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono text-slate-800 focus:ring-2 focus:ring-emerald-500"
                   />
@@ -564,7 +600,7 @@ export const SettingsScreen: React.FC = () => {
                   <input
                     type="url"
                     value={formData.googleSheetsUrl || ''}
-                    onChange={(e) => setFormData({ ...formData, googleSheetsUrl: e.target.value })}
+                    onChange={(e) => updateField('googleSheetsUrl', e.target.value)}
                     placeholder="https://script.google.com/macros/s/.../exec"
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono text-slate-800 focus:ring-2 focus:ring-emerald-500"
                   />
@@ -636,13 +672,39 @@ export const SettingsScreen: React.FC = () => {
         </div>
 
         {/* Save Settings Button */}
-        <div className="pt-2 sticky bottom-4 z-20">
+        <div className="pt-2 sticky bottom-4 z-20 space-y-2">
+          {saveSuccess && (
+            <div className="p-3.5 bg-emerald-700 text-white font-extrabold text-sm rounded-2xl shadow-xl flex items-center justify-center gap-2 animate-in fade-in slide-in-from-bottom-2 border border-emerald-400">
+              <Check className="w-5 h-5 text-emerald-200 shrink-0" />
+              <span>✅ सेटिंग्स सफलतापूर्वक सुरक्षित हो गईं! (Settings Saved Successfully)</span>
+            </div>
+          )}
+
           <button
             type="submit"
-            className="w-full py-4 bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-700 hover:to-green-700 active:scale-98 text-white font-black text-base rounded-2xl shadow-xl shadow-emerald-950/40 flex items-center justify-center gap-2 transition-all cursor-pointer border border-emerald-400/30"
+            disabled={isSaving}
+            className={`w-full py-4 font-black text-base rounded-2xl shadow-xl flex items-center justify-center gap-2 transition-all cursor-pointer border ${
+              saveSuccess
+                ? 'bg-emerald-700 text-white border-emerald-400 ring-4 ring-emerald-300'
+                : 'bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-700 hover:to-green-700 active:scale-98 text-white border-emerald-400/30'
+            }`}
           >
-            <Save className="w-5 h-5" />
-            <span>{t('save_settings')}</span>
+            {saveSuccess ? (
+              <>
+                <Check className="w-5 h-5" />
+                <span>✅ सुरक्षित हो गया! (Settings Saved)</span>
+              </>
+            ) : isSaving ? (
+              <>
+                <RefreshCw className="w-5 h-5 animate-spin" />
+                <span>सुरक्षित हो रहा है... (Saving...)</span>
+              </>
+            ) : (
+              <>
+                <Save className="w-5 h-5" />
+                <span>{t('save_settings')}</span>
+              </>
+            )}
           </button>
         </div>
       </form>

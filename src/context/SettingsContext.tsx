@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import type { ShopSettings } from '../types';
-import { initialSettings, initializeDatabaseIfEmpty, DEFAULT_GOOGLE_SHEETS_URL, DEFAULT_GOOGLE_SHEET_DOCUMENT_URL, LEGACY_SCRIPT_IDS, LEGACY_JYOTI_SHEET_ID } from '../db/seedData';
+import { initialSettings, initializeDatabaseIfEmpty, DEFAULT_GOOGLE_SHEETS_URL, DEFAULT_GOOGLE_SHEET_DOCUMENT_URL, TARGET_GOOGLE_SHEET_DOCUMENT_URL, LEGACY_SCRIPT_IDS } from '../db/seedData';
 import { db } from '../db';
 import { syncTwoWay, syncPendingToGoogleSheets, syncFullDatabaseToGoogleSheets, forceCloudResetFromGoogleSheets, setupGoogleSheetTemplate, cleanDuplicatesInGoogleSheets } from '../utils/googleSheetsSync';
 
@@ -39,17 +39,12 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       .then(async (res) => {
         if (res && res.success) {
           const patch: Partial<ShopSettings> = { lastSyncedAt: Date.now() };
-          if (res.sheetUrl && !settingsRef.current.googleSheetDocumentUrl) {
-            patch.googleSheetDocumentUrl = res.sheetUrl;
-          }
           setSettings((prev) => {
             const next = { ...prev, ...patch };
             settingsRef.current = next;
             return next;
           });
-          if (patch.googleSheetDocumentUrl) {
-            await db.settings.put({ key: 'shop_settings', value: settingsRef.current });
-          }
+          await db.settings.put({ key: 'shop_settings', value: settingsRef.current });
         }
         return res;
       })
@@ -92,8 +87,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       effective.autoSync = true;
 
       let settingsDirty = false;
-      if (effective.googleSheetDocumentUrl?.includes(LEGACY_JYOTI_SHEET_ID)) {
-        effective.googleSheetDocumentUrl = DEFAULT_GOOGLE_SHEET_DOCUMENT_URL;
+      if (!effective.googleSheetDocumentUrl || !effective.googleSheetDocumentUrl.includes('1_RZUvzdgP4TUIVl0M0DyUTyyIgjkSmQ_nhlvgm781N0')) {
+        effective.googleSheetDocumentUrl = TARGET_GOOGLE_SHEET_DOCUMENT_URL;
         settingsDirty = true;
       }
 
@@ -178,10 +173,14 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const updateSettings = async (newValues: Partial<ShopSettings>) => {
-    const updated = { ...settings, ...newValues };
+    const updated = { ...settingsRef.current, ...newValues };
     setSettings(updated);
     settingsRef.current = updated;
     await db.settings.put({ key: 'shop_settings', value: updated });
+    // Trigger immediate silent sync if URL or sheet changed
+    if (updated.googleSheetsUrl && updated.googleSheetDocumentUrl && navigator.onLine) {
+      triggerSilentTwoWaySync(updated.googleSheetsUrl, updated.googleSheetDocumentUrl);
+    }
   };
 
   // Manual 2-way sync (called when user clicks ↻ Sync Now button in Navbar)
@@ -194,11 +193,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const res = await syncTwoWay(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
       if (res && res.success) {
-        const patch: Partial<ShopSettings> = { lastSyncedAt: Date.now() };
-        if (res.sheetUrl && !settings.googleSheetDocumentUrl) {
-          patch.googleSheetDocumentUrl = res.sheetUrl;
-        }
-        await updateSettings(patch);
+        await updateSettings({ lastSyncedAt: Date.now() });
       }
       return (res && res.message) || '✅ सिंक पूर्ण!';
     } catch (e: any) {
@@ -238,11 +233,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const res = await forceCloudResetFromGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
       if (res.success) {
-        const patch: Partial<ShopSettings> = { lastSyncedAt: Date.now() };
-        if (res.sheetUrl && !settings.googleSheetDocumentUrl) {
-          patch.googleSheetDocumentUrl = res.sheetUrl;
-        }
-        await updateSettings(patch);
+        await updateSettings({ lastSyncedAt: Date.now() });
       }
       return res.message;
     } catch (e: any) {
@@ -262,11 +253,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const res = await setupGoogleSheetTemplate(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
       if (res.success) {
-        const patch: Partial<ShopSettings> = { lastSyncedAt: Date.now() };
-        if (res.sheetUrl && !settings.googleSheetDocumentUrl) {
-          patch.googleSheetDocumentUrl = res.sheetUrl;
-        }
-        await updateSettings(patch);
+        await updateSettings({ lastSyncedAt: Date.now() });
       }
       return res.message;
     } catch (e: any) {

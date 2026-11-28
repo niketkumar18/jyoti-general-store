@@ -3,30 +3,31 @@ import type { InventoryItem, Customer, ShopSettings, Vendor } from '../types';
 
 export const DEFAULT_GOOGLE_SHEETS_URL =
   'https://script.google.com/macros/s/AKfycby_s5N-5quHZNzSzEn5xu25ZHiuBBGNBPrvVIy10J5FgSThUbtaQ3At_-vnfCcrIneJ/exec';
-export const DEFAULT_GOOGLE_SHEET_DOCUMENT_URL = '';
 
-export const LEGACY_JYOTI_SCRIPT_ID = 'AKfycbzPkVZvXdW3';
-export const LEGACY_SCRIPT_IDS = [LEGACY_JYOTI_SCRIPT_ID, 'AKfycbw4sp2mUWde'];
-export const LEGACY_JYOTI_SHEET_ID = '1_RZUvzdgP4TUIVl0M0DyUTyyIgjkSmQ_nhlvgm781N0';
+export const TARGET_GOOGLE_SHEET_DOCUMENT_URL =
+  'https://docs.google.com/spreadsheets/d/1_RZUvzdgP4TUIVl0M0DyUTyyIgjkSmQ_nhlvgm781N0/edit?gid=1510877048#gid=1510877048';
+export const DEFAULT_GOOGLE_SHEET_DOCUMENT_URL = TARGET_GOOGLE_SHEET_DOCUMENT_URL;
+
+export const LEGACY_SCRIPT_IDS = ['AKfycbzPkVZvXdW3', 'AKfycbw4sp2mUWde'];
 
 export const initialSettings: ShopSettings = {
-  shopName: 'DEN Kirana Store',
-  shopNameHi: 'DEN किराना स्टोर',
-  tagline: 'DEN POS & डिजिटल खाता',
-  ownerName: '',
-  mobile: '',
-  email: '',
+  shopName: 'M/S JYOTI GENERAL STORE',
+  shopNameHi: 'ज्योति जनरल स्टोर',
+  tagline: 'किराना एवं जनरल स्टोर',
+  ownerName: 'Niket Kumar',
+  mobile: '8050832752',
+  email: 'jyotigeneralstore11@gmail.com',
   address: '',
-  placeOfSupply: '',
+  placeOfSupply: 'Bihar (10)',
   gstin: '',
-  upiId: '',
+  upiId: '8050832752@ybl',
   qrCodeImageUrl: undefined,
   defaultCreditLimit: 2000,
   thermalPaperWidth: '80mm',
   enableSound: true,
   autoSync: true,
   googleSheetsUrl: DEFAULT_GOOGLE_SHEETS_URL,
-  googleSheetDocumentUrl: DEFAULT_GOOGLE_SHEET_DOCUMENT_URL
+  googleSheetDocumentUrl: TARGET_GOOGLE_SHEET_DOCUMENT_URL
 };
 
 // Kept empty so no demo/sample data is seeded in production
@@ -82,25 +83,31 @@ export async function initializeDatabaseIfEmpty() {
   }
 
   const current = settingsRecord.value as ShopSettings;
-  const hasLegacyExternalConfig =
-    Boolean(current.googleSheetsUrl?.includes(LEGACY_JYOTI_SCRIPT_ID)) ||
-    Boolean(current.googleSheetDocumentUrl?.includes(LEGACY_JYOTI_SHEET_ID)) ||
-    current.shopName === 'M/S JYOTI GENERAL STORE' ||
-    current.shopName === 'JYOTI GENERAL STORE' ||
-    current.shopName === 'श्री भोग किराना एवं जनरल स्टोर' ||
-    current.email === 'jyotigeneralstore11@gmail.com' ||
-    current.qrCodeImageUrl === '/jyoti-qr-standee.jpg';
+  let dirty = false;
 
-  if (hasLegacyExternalConfig) {
-    // Wipe locally cached records pulled from the previous hardcoded sheet so DEN-LEN starts clean
-    await Promise.all([
-      db.items.clear(),
-      db.customers.clear(),
-      db.vendors.clear(),
-      db.invoices.clear(),
-      db.ledger.clear(),
-      db.vendorLedger.clear()
-    ]);
-    await db.settings.put({ key: 'shop_settings', value: initialSettings });
+  // Ensure default values are populated if missing
+  if (!current.googleSheetDocumentUrl || !current.googleSheetDocumentUrl.includes('1_RZUvzdgP4TUIVl0M0DyUTyyIgjkSmQ_nhlvgm781N0')) {
+    current.googleSheetDocumentUrl = TARGET_GOOGLE_SHEET_DOCUMENT_URL;
+    dirty = true;
+  }
+  if (!current.shopName) {
+    current.shopName = initialSettings.shopName;
+    dirty = true;
+  }
+  if (!current.shopNameHi) {
+    current.shopNameHi = initialSettings.shopNameHi;
+    dirty = true;
+  }
+  if (!current.mobile && initialSettings.mobile) {
+    current.mobile = initialSettings.mobile;
+    dirty = true;
+  }
+  if (!current.upiId && initialSettings.upiId) {
+    current.upiId = initialSettings.upiId;
+    dirty = true;
+  }
+
+  if (dirty) {
+    await db.settings.put({ key: 'shop_settings', value: current });
   }
 }
