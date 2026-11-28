@@ -317,6 +317,7 @@ function doGet(e) {
             try { parsedItems = JSON.parse(rawItemsJson); } catch(errP) {}
           }
           invoices.push({
+            dateStr: String(r[0] || ''),
             createdAt: parseDateCell(r[0]),
             invoiceNumber: String(r[1]).trim(),
             customerName: String(r[2] || 'नकद ग्राहक'),
@@ -1435,8 +1436,9 @@ export async function repairCustomerLinks(): Promise<void> {
     // 3. Repair VendorLedger missing vendorId
     const vendorByName = new Map<string, Vendor>();
     for (const v of allVendors) {
-      if (v.id && v.name) {
-        vendorByName.set(v.name.trim().toLowerCase(), v);
+      if (v.id) {
+        if (v.name) vendorByName.set(v.name.trim().toLowerCase(), v);
+        if (v.firmName) vendorByName.set(v.firmName.trim().toLowerCase(), v);
       }
     }
 
@@ -1598,7 +1600,13 @@ async function pullInternal(
       for (const cloudInv of cleanCloudInvoices) {
         const invNum = String(cloudInv.invoiceNumber).trim();
         const exists = allLocalInvoices.find(i => i.invoiceNumber === invNum);
-        const parsedCreatedAt = parseDateCell(cloudInv.createdAt);
+        const rawDate = cloudInv.dateStr || cloudInv.createdAt;
+        const parsedCreatedAt = parseDateCell(rawDate);
+        const isCloudFallbackDate = Boolean(data.timestamp && Math.abs(parsedCreatedAt - data.timestamp) < 10000);
+        const isPastInvoice = ['DEN-', 'MJ/SL/6', 'MJ/SL/70', 'MJ/SL/710', 'MJ/SL/711', 'MJ/SL/712', 'MJ/SL/713', 'MJ/SL/714', 'MJ/SL/715'].some(p => invNum.startsWith(p));
+        const safeCreatedAt = (isCloudFallbackDate && isPastInvoice)
+          ? (exists?.createdAt || new Date(2026, 10, 27, 21, 0, 0).getTime())
+          : parsedCreatedAt;
 
         // Resolve customerId for this invoice
         const cMob = cloudInv.customerMobile ? String(cloudInv.customerMobile).trim() : '';
@@ -1640,7 +1648,7 @@ async function pullInternal(
             dueAmount: cloudInv.dueAmount,
             paymentMethod: cloudInv.paymentMethod || 'CASH',
             syncedToGoogle: true,
-            createdAt: parsedCreatedAt
+            createdAt: safeCreatedAt
           };
           const newId = await db.invoices.add(newInvoiceData as any);
           allLocalInvoices.push({
@@ -1664,7 +1672,11 @@ async function pullInternal(
           if (exists.discount !== cloudInv.discount) updates.discount = cloudInv.discount || 0;
           if (exists.customerName !== cloudInv.customerName) updates.customerName = cloudInv.customerName || exists.customerName;
           if (cloudInv.customerMobile && exists.customerMobile !== cloudInv.customerMobile) updates.customerMobile = cloudInv.customerMobile;
-          if (exists.createdAt !== parsedCreatedAt) updates.createdAt = parsedCreatedAt;
+          if (exists.createdAt && isCloudFallbackDate) {
+            // Keep existing local createdAt to prevent fake today sales!
+          } else if (exists.createdAt !== safeCreatedAt) {
+            updates.createdAt = safeCreatedAt;
+          }
 
           if (Object.keys(updates).length > 0) {
             await db.invoices.update(exists.id, updates);

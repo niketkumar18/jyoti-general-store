@@ -121,12 +121,36 @@ export const VendorLedgerModal: React.FC<VendorLedgerModalProps> = ({
     }
   };
 
-  const filteredEntries = ledgerEntries.filter((entry) => {
+  const effectiveLedgerEntries = useMemo(() => {
+    if (ledgerEntries.length > 0) return ledgerEntries;
+    if (currentVendor && (currentVendor.currentBalance || currentVendor.totalPurchased || currentVendor.totalPaid)) {
+      const openingEntry: VendorLedgerEntry = {
+        id: -999,
+        vendorId: currentVendor.id || 0,
+        vendorName: currentVendor.firmName || currentVendor.name,
+        type: 'PURCHASE',
+        amount: currentVendor.totalPurchased || currentVendor.currentBalance,
+        paidAmount: currentVendor.totalPaid || 0,
+        dueAmount: currentVendor.currentBalance,
+        billNumber: 'OPENING',
+        description: currentVendor.address === 'पहले का'
+          ? 'पूर्व बकाया खाता हिसाब (Previous Opening Balance)'
+          : 'प्रारंभिक उधारी / खाता बैलेंस (Opening Balance)',
+        runningBalance: currentVendor.currentBalance,
+        createdAt: currentVendor.createdAt || Date.now(),
+        syncedToGoogle: true
+      };
+      return [openingEntry];
+    }
+    return [];
+  }, [ledgerEntries, currentVendor]);
+
+  const filteredEntries = effectiveLedgerEntries.filter((entry) => {
     if (activeFilter === 'ALL') return true;
     return entry.type === activeFilter;
   });
 
-  const purchaseEntries = ledgerEntries.filter((entry) => entry.type === 'PURCHASE');
+  const purchaseEntries = effectiveLedgerEntries.filter((entry) => entry.type === 'PURCHASE');
 
   const getEntryItems = (entry: VendorLedgerEntry) => {
     if (entry.items && entry.items.length > 0) {
@@ -474,25 +498,29 @@ export const VendorLedgerModal: React.FC<VendorLedgerModalProps> = ({
                                   <span>🧾 पूरी बिल रसीद देखें व डाउनलोड</span>
                                 </button>
 
-                                <button
-                                  type="button"
-                                  onClick={() => handleEditPurchase(entry)}
-                                  className="inline-flex items-center gap-1 text-xs font-extrabold text-amber-800 bg-amber-50 hover:bg-amber-100 active:scale-95 px-2.5 py-1.5 rounded-xl border border-amber-200 transition-colors cursor-pointer"
-                                  title="बिल में छूटे हुए सामान जोड़ें या बदलें"
-                                >
-                                  <Edit className="w-3.5 h-3.5 text-amber-600" />
-                                  <span>✏️ एडिट</span>
-                                </button>
+                                {entry.id && entry.id > 0 && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleEditPurchase(entry)}
+                                      className="inline-flex items-center gap-1 text-xs font-extrabold text-amber-800 bg-amber-50 hover:bg-amber-100 active:scale-95 px-2.5 py-1.5 rounded-xl border border-amber-200 transition-colors cursor-pointer"
+                                      title="बिल में छूटे हुए सामान जोड़ें या बदलें"
+                                    >
+                                      <Edit className="w-3.5 h-3.5 text-amber-600" />
+                                      <span>✏️ एडिट</span>
+                                    </button>
 
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeletePurchase(entry)}
-                                  className="inline-flex items-center gap-1 text-xs font-extrabold text-rose-800 bg-rose-50 hover:bg-rose-100 active:scale-95 px-2.5 py-1.5 rounded-xl border border-rose-200 transition-colors cursor-pointer"
-                                  title="बिल हटाएं"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                                  <span>🗑️ हटाएं</span>
-                                </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeletePurchase(entry)}
+                                      className="inline-flex items-center gap-1 text-xs font-extrabold text-rose-800 bg-rose-50 hover:bg-rose-100 active:scale-95 px-2.5 py-1.5 rounded-xl border border-rose-200 transition-colors cursor-pointer"
+                                      title="बिल हटाएं"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                                      <span>🗑️ हटाएं</span>
+                                    </button>
+                                  </>
+                                )}
 
                                 {entry.billImageUrl && (
                                   <button

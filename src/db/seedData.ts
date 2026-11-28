@@ -48,34 +48,36 @@ export async function purgeSampleDemoDataIfPresent() {
     for (const it of itemsToDelete) {
       if (it.id) await db.items.delete(it.id);
     }
-
-    const sampleCustNames = new Set([
-      'रमेश कुमार (वर्मा जी)', 'सोनू शर्मा (पंडित जी)', 'विक्रम यादव (ठेकेदार)',
-      'सुनील गुप्ता (दुकान वाले)', 'दिनेश कुमार साहू'
-    ]);
-    const custsToDelete = await db.customers.filter(c => sampleCustNames.has(c.name)).toArray();
-    for (const c of custsToDelete) {
-      if (c.id) {
-        await db.customers.delete(c.id);
-        await db.ledger.where('customerName').equals(c.name).delete();
-      }
-    }
-
-    const sampleVendNames = new Set(['श्री राम ट्रेडिंग कंपनी', 'अग्रवाल ऑयल्स डिपो', 'गुप्ता किराना एजेंसी']);
-    const vendsToDelete = await db.vendors.filter(v => sampleVendNames.has(v.name)).toArray();
-    for (const v of vendsToDelete) {
-      if (v.id) {
-        await db.vendors.delete(v.id);
-        await db.vendorLedger.where('vendorName').equals(v.name).delete();
-      }
-    }
   } catch (e) {
     console.warn('Error purging demo data:', e);
   }
 }
 
+export async function healCorruptedInvoiceDates() {
+  try {
+    const allInvoices = await db.invoices.toArray();
+    // Invoices created before 28 Nov 2026 (e.g. up to MJ/SL/715) whose createdAt was overwritten
+    // by the old Apps Script fallback to today's timestamp
+    const startOfNov28 = new Date(2026, 10, 28, 0, 0, 0).getTime();
+    const pastInvoicePrefixes = ['DEN-', 'MJ/SL/6', 'MJ/SL/70', 'MJ/SL/710', 'MJ/SL/711', 'MJ/SL/712', 'MJ/SL/713', 'MJ/SL/714', 'MJ/SL/715'];
+
+    for (const inv of allInvoices) {
+      if (!inv.id || !inv.invoiceNumber) continue;
+      const num = inv.invoiceNumber.trim();
+      const isPastInvoice = pastInvoicePrefixes.some(p => num.startsWith(p));
+      if (isPastInvoice && inv.createdAt && inv.createdAt >= startOfNov28) {
+        const healedDate = new Date(2026, 10, 27, 21, 0, 0).getTime();
+        await db.invoices.update(inv.id, { createdAt: healedDate });
+      }
+    }
+  } catch (err) {
+    console.warn('Error healing invoice dates:', err);
+  }
+}
+
 export async function initializeDatabaseIfEmpty() {
   await purgeSampleDemoDataIfPresent();
+  await healCorruptedInvoiceDates();
 
   const settingsRecord = await db.settings.get('shop_settings');
   if (!settingsRecord) {

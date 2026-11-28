@@ -340,11 +340,17 @@ export const VendorKhataView: React.FC = () => {
                 filteredVendors.map((vendor) => {
                   const hasDue = (vendor.currentBalance || 0) > 0;
                   return (
-                    <tr key={vendor.id} className="hover:bg-slate-50/80 transition-colors">
+                    <tr
+                      key={vendor.id}
+                      onClick={() => setSelectedVendorForLedger(vendor)}
+                      className="hover:bg-indigo-50/50 transition-colors cursor-pointer group"
+                      title="सप्लायर खाता विवरण देखने के लिए क्लिक करें"
+                    >
                       {/* Firm & Name */}
                       <td className="p-3 sm:p-4">
-                        <div className="font-extrabold text-slate-900 text-sm">
-                          {vendor.firmName || vendor.name}
+                        <div className="font-extrabold text-slate-900 text-sm group-hover:text-indigo-900 transition-colors flex items-center gap-1.5">
+                          <span>{vendor.firmName || vendor.name}</span>
+                          <Eye className="w-3.5 h-3.5 text-indigo-400 opacity-0 group-hover:opacity-100 transition-opacity" />
                         </div>
                         <div className="text-xs text-slate-500 flex flex-wrap items-center gap-2 mt-0.5">
                           {vendor.firmName && <span>मालिक: {vendor.name}</span>}
@@ -388,7 +394,8 @@ export const VendorKhataView: React.FC = () => {
                         <div className="flex items-center justify-end gap-1.5">
                           {/* Buy Stock */}
                           <button
-                            onClick={() => {
+                            onClick={(e) => {
+                              e.stopPropagation();
                               setSelectedVendorForPurchase(vendor);
                               setShowGlobalPurchaseModal(true);
                             }}
@@ -401,7 +408,10 @@ export const VendorKhataView: React.FC = () => {
 
                           {/* Pay Dues */}
                           <button
-                            onClick={() => setSelectedVendorForPayment(vendor)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedVendorForPayment(vendor);
+                            }}
                             className="py-1.5 px-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg shadow-sm flex items-center gap-1 transition-all"
                             title="सप्लायर को रुपये भुगतान करें"
                           >
@@ -411,7 +421,10 @@ export const VendorKhataView: React.FC = () => {
 
                           {/* View Bills */}
                           <button
-                            onClick={() => setSelectedVendorForBills(vendor)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedVendorForBills(vendor);
+                            }}
                             className="py-1.5 px-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-lg flex items-center gap-1 transition-all cursor-pointer border border-indigo-200"
                             title="सप्लायर खरीद बिल रसीदें देखें"
                           >
@@ -421,7 +434,10 @@ export const VendorKhataView: React.FC = () => {
 
                           {/* View Ledger */}
                           <button
-                            onClick={() => setSelectedVendorForLedger(vendor)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedVendorForLedger(vendor);
+                            }}
                             className="py-1.5 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-lg flex items-center gap-1 transition-all cursor-pointer"
                             title="खाता विवरण देखें"
                           >
@@ -431,7 +447,8 @@ export const VendorKhataView: React.FC = () => {
 
                           {/* Edit Vendor */}
                           <button
-                            onClick={() => {
+                            onClick={(e) => {
+                              e.stopPropagation();
                               setVendorToEdit(vendor);
                               setShowVendorForm(true);
                             }}
@@ -443,7 +460,10 @@ export const VendorKhataView: React.FC = () => {
 
                           {/* Delete Vendor */}
                           <button
-                            onClick={() => handleDeleteVendor(vendor)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteVendor(vendor);
+                            }}
                             className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all"
                             title="सप्लायर हटाएं"
                           >

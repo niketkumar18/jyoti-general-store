@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import { db } from '../../db';
 import type { ActiveTab } from '../common/Navbar';
-import type { Customer, Vendor } from '../../types';
+import type { Customer, Vendor, Invoice, LedgerEntry, VendorLedgerEntry } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
@@ -38,6 +38,9 @@ import { parseDateCell } from '../../utils/googleSheetsSync';
 import { VendorPurchaseModal } from '../khata/VendorPurchaseModal';
 import { ReceivePaymentModal } from '../khata/ReceivePaymentModal';
 import { CalculatorModal } from '../common/CalculatorModal';
+import { CustomerLedgerModal } from '../khata/CustomerLedgerModal';
+import { VendorLedgerModal } from '../khata/VendorLedgerModal';
+import { InvoiceViewModal } from '../bill/InvoiceViewModal';
 
 interface DashboardScreenProps {
   onNavigate: (tab: ActiveTab) => void;
@@ -55,6 +58,10 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
   const [showQuickActionMenu, setShowQuickActionMenu] = useState(false);
   const [showBanner, setShowBanner] = useState(true);
   const [dateFilter, setDateFilter] = useState<'TODAY' | 'ALL'>('ALL');
+  const [dashboardViewTab, setDashboardViewTab] = useState<'TRANSACTIONS' | 'CUSTOMERS' | 'VENDORS'>('TRANSACTIONS');
+  const [selectedCustomerForLedger, setSelectedCustomerForLedger] = useState<Customer | null>(null);
+  const [selectedVendorForLedger, setSelectedVendorForLedger] = useState<Vendor | null>(null);
+  const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
 
   // Live queries
   const invoices = useLiveQuery(() => db.invoices.toArray()) || [];
@@ -103,10 +110,16 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
     let totalCashReceived = 0;
     let totalUpiReceived = 0;
 
+    const pastInvoicePrefixes = ['DEN-', 'MJ/SL/6', 'MJ/SL/70', 'MJ/SL/710', 'MJ/SL/711', 'MJ/SL/712', 'MJ/SL/713', 'MJ/SL/714', 'MJ/SL/715'];
+
     invoices.forEach((inv) => {
       allTimeSales += inv.grandTotal;
       const invCreatedAt = parseDateCell(inv.createdAt);
-      if (invCreatedAt >= startOfToday) {
+      const invNum = inv.invoiceNumber ? inv.invoiceNumber.trim() : '';
+      const isPastInv = pastInvoicePrefixes.some(p => invNum.startsWith(p));
+
+      // Only count as today's sale if created after start of today AND not a past invoice sequence
+      if (invCreatedAt >= startOfToday && !isPastInv) {
         todaySales += inv.grandTotal;
       }
       if (inv.paymentMethod === 'CASH') totalCashReceived += inv.paidAmount;
@@ -142,13 +155,31 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
       isDue: boolean;
       dueAmount?: number;
       rawCustomer?: Customer;
+      rawInvoice?: Invoice;
+      rawVendor?: Vendor;
     };
+
+    const customerMapByName = new Map<string, Customer>();
+    const customerMapByMobile = new Map<string, Customer>();
+    customers.forEach((c) => {
+      if (c.name) customerMapByName.set(c.name.trim().toLowerCase(), c);
+      if (c.mobile) customerMapByMobile.set(c.mobile.trim(), c);
+    });
+
+    const vendorMapByName = new Map<string, Vendor>();
+    vendors.forEach((v) => {
+      if (v.name) vendorMapByName.set(v.name.trim().toLowerCase(), v);
+      if (v.firmName) vendorMapByName.set(v.firmName.trim().toLowerCase(), v);
+    });
 
     const list: UnifiedTx[] = [];
 
     // Invoices
     invoices.forEach((inv) => {
       const isDue = inv.dueAmount > 0;
+      const cMob = inv.customerMobile?.trim();
+      const cName = inv.customerName?.trim().toLowerCase();
+      const matchedCust = (cMob && customerMapByMobile.get(cMob)) || (cName && customerMapByName.get(cName));
       list.push({
         id: `inv-${inv.id}`,
         title: inv.customerName || 'नकद ग्राहक (Walk-in)',
@@ -157,13 +188,17 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
         amount: inv.grandTotal,
         type: 'INVOICE',
         isDue,
-        dueAmount: inv.dueAmount
+        dueAmount: inv.dueAmount,
+        rawInvoice: inv,
+        rawCustomer: matchedCust
       });
     });
 
     // Customer payments
     customerLedgerEntries.forEach((e) => {
       if (e.type === 'CREDIT') {
+        const cName = e.customerName?.trim().toLowerCase();
+        const matchedCust = cName ? customerMapByName.get(cName) : undefined;
         list.push({
           id: `pay-${e.id}`,
           title: e.customerName,
@@ -171,13 +206,16 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
           date: parseDateCell(e.createdAt),
           amount: e.amount,
           type: 'CUSTOMER_PAYMENT',
-          isDue: false
+          isDue: false,
+          rawCustomer: matchedCust
         });
       }
     });
 
-    // Vendor purchases
+    // Vendor purchases & payments
     vendorLedgerEntries.forEach((v) => {
+      const vName = v.vendorName?.trim().toLowerCase();
+      const matchedVend = vName ? vendorMapByName.get(vName) : undefined;
       if (v.type === 'PURCHASE') {
         list.push({
           id: `vp-${v.id}`,
@@ -187,7 +225,19 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
           amount: v.amount,
           type: 'VENDOR_PURCHASE',
           isDue: (v.dueAmount || 0) > 0,
-          dueAmount: v.dueAmount
+          dueAmount: v.dueAmount,
+          rawVendor: matchedVend
+        });
+      } else if (v.type === 'PAYMENT') {
+        list.push({
+          id: `vpay-${v.id}`,
+          title: v.vendorName,
+          subtitle: `सप्लायर भुगतान: ${v.description || 'कैश/ऑनलाइन'}`,
+          date: parseDateCell(v.createdAt),
+          amount: v.amount,
+          type: 'VENDOR_PAYMENT',
+          isDue: false,
+          rawVendor: matchedVend
         });
       }
     });
@@ -198,8 +248,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
     if (dateFilter === 'TODAY') {
       return list.filter((tx) => tx.date >= startOfToday);
     }
-    return list.slice(0, 20); // Top 20 for instant responsiveness
-  }, [invoices, customerLedgerEntries, vendorLedgerEntries, dateFilter, startOfToday]);
+    return list.slice(0, 30);
+  }, [invoices, customers, vendors, customerLedgerEntries, vendorLedgerEntries, dateFilter, startOfToday]);
 
   return (
     <div className="max-w-2xl mx-auto p-3 sm:p-5 space-y-4 pb-28 animate-in fade-in duration-200">
@@ -300,8 +350,12 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
       <div className="grid grid-cols-2 gap-3">
         {/* CARD 1: आप लेंगे (RECEIVABLES) - LIGHT GREEN */}
         <div
-          onClick={() => onNavigate('khata')}
-          className="bg-[#EDF8F2] border border-[#CDEEDC] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between shadow-2xs hover:shadow-sm cursor-pointer transition-all group"
+          onClick={() => {
+            setDashboardViewTab('CUSTOMERS');
+          }}
+          className={`bg-[#EDF8F2] border ${
+            dashboardViewTab === 'CUSTOMERS' ? 'border-emerald-600 ring-2 ring-emerald-500/30 shadow-md' : 'border-[#CDEEDC] shadow-2xs'
+          } rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between hover:shadow-sm cursor-pointer transition-all active:scale-[0.98] group`}
         >
           <div className="flex items-start justify-between">
             <p className="text-xl sm:text-2xl font-black text-slate-900">
@@ -309,16 +363,25 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
             </p>
             <ChevronRight className="w-4 h-4 text-emerald-600 group-hover:translate-x-0.5 transition-transform" />
           </div>
-          <div className="mt-2 flex items-center gap-1 text-emerald-800 font-extrabold text-xs sm:text-sm">
-            <span>आप लेंगे</span>
-            <span className="text-emerald-700 text-base font-black">↓</span>
+          <div className="mt-2 flex items-center justify-between">
+            <div className="flex items-center gap-1 text-emerald-800 font-extrabold text-xs sm:text-sm">
+              <span>आप लेंगे</span>
+              <span className="text-emerald-700 text-base font-black">↓</span>
+            </div>
+            <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100/90 px-1.5 py-0.5 rounded">
+              {customers.filter(c => c.currentBalance > 0).length} ग्राहक
+            </span>
           </div>
         </div>
 
         {/* CARD 2: आप देंगे (PAYABLES) - LIGHT PINK */}
         <div
-          onClick={() => onNavigate('vendors')}
-          className="bg-[#FDEEED] border border-[#F9D2D0] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between shadow-2xs hover:shadow-sm cursor-pointer transition-all group"
+          onClick={() => {
+            setDashboardViewTab('VENDORS');
+          }}
+          className={`bg-[#FDEEED] border ${
+            dashboardViewTab === 'VENDORS' ? 'border-rose-500 ring-2 ring-rose-500/30 shadow-md' : 'border-[#F9D2D0] shadow-2xs'
+          } rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between hover:shadow-sm cursor-pointer transition-all active:scale-[0.98] group`}
         >
           <div className="flex items-start justify-between">
             <p className="text-xl sm:text-2xl font-black text-slate-900">
@@ -326,9 +389,14 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
             </p>
             <ChevronRight className="w-4 h-4 text-rose-600 group-hover:translate-x-0.5 transition-transform" />
           </div>
-          <div className="mt-2 flex items-center gap-1 text-rose-700 font-extrabold text-xs sm:text-sm">
-            <span>आप देंगे</span>
-            <span className="text-rose-600 text-base font-black">↑</span>
+          <div className="mt-2 flex items-center justify-between">
+            <div className="flex items-center gap-1 text-rose-700 font-extrabold text-xs sm:text-sm">
+              <span>आप देंगे</span>
+              <span className="text-rose-600 text-base font-black">↑</span>
+            </div>
+            <span className="text-[10px] font-bold text-rose-800 bg-rose-100/90 px-1.5 py-0.5 rounded">
+              {vendors.filter(v => v.currentBalance > 0).length} सप्लायर
+            </span>
           </div>
         </div>
 
@@ -434,70 +502,269 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
       </div>
 
       {/* ========================================================================= */}
-      {/* 5. TRANSACTIONS LIST (सारा लेन देन)                                       */}
+      {/* 5. TABBED SECTION (TRANSACTIONS | CUSTOMERS | SUPPLIERS)                   */}
       {/* ========================================================================= */}
       <div className="space-y-3 pt-1">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-extrabold text-slate-900">
-            सारा लेन देन (Transactions)
-          </h2>
+        {/* Navigation Tabs */}
+        <div className="flex items-center justify-between gap-1 overflow-x-auto pb-0.5">
+          <div className="flex items-center bg-slate-100 p-1 rounded-xl gap-1">
+            <button
+              onClick={() => setDashboardViewTab('TRANSACTIONS')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 ${
+                dashboardViewTab === 'TRANSACTIONS'
+                  ? 'bg-white text-indigo-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <span>📋 लेन-देन</span>
+              <span className="text-[10px] px-1.5 py-0.2 bg-slate-200 rounded-full font-bold">
+                {allTransactions.length}
+              </span>
+            </button>
+            <button
+              onClick={() => setDashboardViewTab('CUSTOMERS')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 ${
+                dashboardViewTab === 'CUSTOMERS'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <span>👥 ग्राहक ग्रिड</span>
+              <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+                dashboardViewTab === 'CUSTOMERS' ? 'bg-emerald-700 text-white' : 'bg-slate-200 text-slate-700'
+              }`}>
+                {customers.length}
+              </span>
+            </button>
+            <button
+              onClick={() => setDashboardViewTab('VENDORS')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 ${
+                dashboardViewTab === 'VENDORS'
+                  ? 'bg-rose-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <span>🏭 सप्लायर ग्रिड</span>
+              <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+                dashboardViewTab === 'VENDORS' ? 'bg-rose-700 text-white' : 'bg-slate-200 text-slate-700'
+              }`}>
+                {vendors.length}
+              </span>
+            </button>
+          </div>
 
-          {/* Date Range Pill */}
-          <button
-            onClick={() => setDateFilter(dateFilter === 'ALL' ? 'TODAY' : 'ALL')}
-            className="flex items-center gap-1.5 px-3 py-1 bg-white border border-slate-200 text-indigo-900 rounded-full text-xs font-extrabold shadow-2xs cursor-pointer hover:bg-slate-50"
-          >
-            <Calendar className="w-3.5 h-3.5 text-indigo-600" />
-            <span>{dateFilter === 'TODAY' ? 'आज का लेन-देन' : 'पिछले 365 दिन'}</span>
-          </button>
-        </div>
-
-        {/* Transaction Cards List */}
-        <div className="space-y-2">
-          {allTransactions.length > 0 ? (
-            allTransactions.map((tx) => (
-              <div
-                key={tx.id}
-                className="bg-white border border-slate-200 rounded-2xl p-3.5 flex items-center justify-between gap-3 shadow-2xs hover:border-slate-300 transition-all"
-              >
-                <div>
-                  <h3 className="font-extrabold text-sm text-slate-900 leading-tight">
-                    {tx.title}
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    {tx.subtitle}
-                  </p>
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    {formatDateTime(tx.date)}
-                  </p>
-                </div>
-
-                <div className="text-right shrink-0">
-                  <span className="text-base font-black text-slate-900 block">
-                    {formatCurrency(tx.amount)}
-                  </span>
-                  {tx.isDue ? (
-                    <span className="inline-block mt-0.5 px-2 py-0.5 rounded text-[10px] font-black bg-rose-100 text-rose-700">
-                      बक़ाया ({formatCurrency(tx.dueAmount || 0)})
-                    </span>
-                  ) : (
-                    <span className="inline-block mt-0.5 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                      चुकता
-                    </span>
-                  )}
-                </div>
-              </div>
-            ))
+          {/* Action on right of tabs */}
+          {dashboardViewTab === 'TRANSACTIONS' ? (
+            <button
+              onClick={() => setDateFilter(dateFilter === 'ALL' ? 'TODAY' : 'ALL')}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-white border border-slate-200 text-indigo-900 rounded-xl text-xs font-extrabold shadow-2xs cursor-pointer hover:bg-slate-50 shrink-0"
+            >
+              <Calendar className="w-3.5 h-3.5 text-indigo-600" />
+              <span>{dateFilter === 'TODAY' ? 'आज का' : 'सब'}</span>
+            </button>
+          ) : dashboardViewTab === 'CUSTOMERS' ? (
+            <button
+              onClick={() => onNavigate('khata')}
+              className="text-xs font-bold text-emerald-700 hover:underline shrink-0 flex items-center gap-0.5"
+            >
+              <span>पूरा खाता</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
           ) : (
-            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-400">
-              <FileText className="w-10 h-10 mx-auto text-slate-300 mb-2" />
-              <p className="text-xs font-bold text-slate-600">कोई लेन-देन नहीं मिला</p>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                नया बिल बनाने के लिए नीचे '+ बिल / इन्वॉइस' दबाएँ।
-              </p>
-            </div>
+            <button
+              onClick={() => onNavigate('vendors')}
+              className="text-xs font-bold text-rose-700 hover:underline shrink-0 flex items-center gap-0.5"
+            >
+              <span>पूरा खाता</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
           )}
         </div>
+
+        {/* 5A. TAB CONTENT: TRANSACTIONS LIST */}
+        {dashboardViewTab === 'TRANSACTIONS' && (
+          <div className="space-y-2">
+            {allTransactions.length > 0 ? (
+              allTransactions.map((tx) => (
+                <div
+                  key={tx.id}
+                  onClick={() => {
+                    if (tx.type === 'INVOICE' && tx.rawInvoice) {
+                      setSelectedInvoice(tx.rawInvoice);
+                    } else if (tx.rawCustomer) {
+                      setSelectedCustomerForLedger(tx.rawCustomer);
+                    } else if (tx.rawVendor) {
+                      setSelectedVendorForLedger(tx.rawVendor);
+                    }
+                  }}
+                  className="bg-white border border-slate-200 hover:border-indigo-300 rounded-2xl p-3.5 flex items-center justify-between gap-3 shadow-2xs hover:shadow-xs transition-all cursor-pointer active:scale-[0.99]"
+                >
+                  <div className="min-w-0 truncate">
+                    <h3 className="font-extrabold text-sm text-slate-900 leading-tight truncate">
+                      {tx.title}
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5 truncate">
+                      {tx.subtitle}
+                    </p>
+                    <p className="text-[10px] text-slate-400 mt-1">
+                      {formatDateTime(tx.date)}
+                    </p>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <span className="text-base font-black text-slate-900 block">
+                      {formatCurrency(tx.amount)}
+                    </span>
+                    {tx.isDue ? (
+                      <span className="inline-block mt-0.5 px-2 py-0.5 rounded text-[10px] font-black bg-rose-100 text-rose-700">
+                        बक़ाया ({formatCurrency(tx.dueAmount || 0)})
+                      </span>
+                    ) : (
+                      <span className="inline-block mt-0.5 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                        चुकता
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))
+            ) : (
+              <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-400">
+                <FileText className="w-10 h-10 mx-auto text-slate-300 mb-2" />
+                <p className="text-xs font-bold text-slate-600">कोई लेन-देन नहीं मिला</p>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  नया बिल बनाने के लिए नीचे '+ बिल / इन्वॉइस' दबाएँ।
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 5B. TAB CONTENT: CUSTOMERS GRID */}
+        {dashboardViewTab === 'CUSTOMERS' && (
+          <div className="space-y-2">
+            {customers.length > 0 ? (
+              [...customers]
+                .sort((a, b) => {
+                  if ((b.currentBalance > 0) !== (a.currentBalance > 0)) {
+                    return (b.currentBalance > 0 ? 1 : 0) - (a.currentBalance > 0 ? 1 : 0);
+                  }
+                  return (b.currentBalance || 0) - (a.currentBalance || 0);
+                })
+                .map((c) => (
+                  <div
+                    key={c.id}
+                    onClick={() => setSelectedCustomerForLedger(c)}
+                    className="bg-white border border-slate-200 hover:border-emerald-500 rounded-2xl p-3.5 flex items-center justify-between gap-3 shadow-2xs hover:shadow-xs cursor-pointer transition-all active:scale-[0.99]"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-black text-sm shrink-0 border border-emerald-100">
+                        {c.name ? c.name.charAt(0).toUpperCase() : 'G'}
+                      </div>
+                      <div className="min-w-0 truncate">
+                        <h3 className="font-extrabold text-sm text-slate-900 leading-tight truncate">
+                          {c.name}
+                        </h3>
+                        <p className="text-xs text-slate-500 mt-0.5 truncate">
+                          {c.mobile || c.address || 'नियमित ग्राहक'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      {c.currentBalance > 0 ? (
+                        <div>
+                          <span className="text-base font-black text-rose-600 block">
+                            {formatCurrency(c.currentBalance)}
+                          </span>
+                          <span className="inline-block mt-0.5 px-2 py-0.5 rounded text-[10px] font-black bg-rose-100 text-rose-700">
+                            बाकी लेना है ↓
+                          </span>
+                        </div>
+                      ) : (
+                        <div>
+                          <span className="text-sm font-black text-slate-700 block">
+                            ₹0
+                          </span>
+                          <span className="inline-block mt-0.5 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                            हिसाब चुकता
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))
+            ) : (
+              <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-400">
+                <Users className="w-10 h-10 mx-auto text-slate-300 mb-2" />
+                <p className="text-xs font-bold text-slate-600">कोई ग्राहक नहीं मिला</p>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 5C. TAB CONTENT: SUPPLIERS GRID */}
+        {dashboardViewTab === 'VENDORS' && (
+          <div className="space-y-2">
+            {vendors.length > 0 ? (
+              [...vendors]
+                .sort((a, b) => {
+                  if ((b.currentBalance > 0) !== (a.currentBalance > 0)) {
+                    return (b.currentBalance > 0 ? 1 : 0) - (a.currentBalance > 0 ? 1 : 0);
+                  }
+                  return (b.currentBalance || 0) - (a.currentBalance || 0);
+                })
+                .map((v) => (
+                  <div
+                    key={v.id}
+                    onClick={() => setSelectedVendorForLedger(v)}
+                    className="bg-white border border-slate-200 hover:border-rose-500 rounded-2xl p-3.5 flex items-center justify-between gap-3 shadow-2xs hover:shadow-xs cursor-pointer transition-all active:scale-[0.99]"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-700 flex items-center justify-center font-black text-sm shrink-0 border border-rose-100">
+                        <Building2 className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0 truncate">
+                        <h3 className="font-extrabold text-sm text-slate-900 leading-tight truncate">
+                          {v.firmName || v.name}
+                        </h3>
+                        <p className="text-xs text-slate-500 mt-0.5 truncate">
+                          {v.firmName && v.name && v.firmName !== v.name ? `${v.name} • ` : ''}
+                          {v.mobile || v.address || 'सप्लायर / महाजन'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      {v.currentBalance > 0 ? (
+                        <div>
+                          <span className="text-base font-black text-rose-600 block">
+                            {formatCurrency(v.currentBalance)}
+                          </span>
+                          <span className="inline-block mt-0.5 px-2 py-0.5 rounded text-[10px] font-black bg-rose-100 text-rose-700">
+                            बाकी देना है ↑
+                          </span>
+                        </div>
+                      ) : (
+                        <div>
+                          <span className="text-sm font-black text-slate-700 block">
+                            ₹0
+                          </span>
+                          <span className="inline-block mt-0.5 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                            हिसाब चुकता
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))
+            ) : (
+              <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-400">
+                <Building2 className="w-10 h-10 mx-auto text-slate-300 mb-2" />
+                <p className="text-xs font-bold text-slate-600">कोई सप्लायर नहीं मिला</p>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* ========================================================================= */}
@@ -642,6 +909,33 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
         isOpen={isCalculatorOpen}
         onClose={() => setIsCalculatorOpen(false)}
       />
+
+      {/* Customer Ledger Modal (ग्राहक खाता बही) */}
+      {selectedCustomerForLedger && (
+        <CustomerLedgerModal
+          isOpen={Boolean(selectedCustomerForLedger)}
+          customer={selectedCustomerForLedger}
+          onClose={() => setSelectedCustomerForLedger(null)}
+        />
+      )}
+
+      {/* Vendor Ledger Modal (सप्लायर खाता बही) */}
+      {selectedVendorForLedger && (
+        <VendorLedgerModal
+          isOpen={Boolean(selectedVendorForLedger)}
+          vendor={selectedVendorForLedger}
+          onClose={() => setSelectedVendorForLedger(null)}
+        />
+      )}
+
+      {/* Invoice View Modal (बिल रसीद) */}
+      {selectedInvoice && (
+        <InvoiceViewModal
+          isOpen={Boolean(selectedInvoice)}
+          invoice={selectedInvoice}
+          onClose={() => setSelectedInvoice(null)}
+        />
+      )}
     </div>
   );
 };
