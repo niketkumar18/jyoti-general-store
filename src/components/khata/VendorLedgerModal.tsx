@@ -89,6 +89,30 @@ export const VendorLedgerModal: React.FC<VendorLedgerModalProps> = ({
     [currentVendor?.id, currentVendor?.name, currentVendor?.firmName]
   ) || [];
 
+  const effectiveLedgerEntries = useMemo(() => {
+    if (ledgerEntries.length > 0) return ledgerEntries;
+    if (currentVendor && (currentVendor.currentBalance || currentVendor.totalPurchased || currentVendor.totalPaid)) {
+      const openingEntry: VendorLedgerEntry = {
+        id: -999,
+        vendorId: currentVendor.id || 0,
+        vendorName: currentVendor.firmName || currentVendor.name,
+        type: 'PURCHASE',
+        amount: currentVendor.totalPurchased || currentVendor.currentBalance,
+        paidAmount: currentVendor.totalPaid || 0,
+        dueAmount: currentVendor.currentBalance,
+        billNumber: 'OPENING',
+        description: currentVendor.address === 'पहले का'
+          ? 'पूर्व बकाया खाता हिसाब (Previous Opening Balance)'
+          : 'प्रारंभिक उधारी / खाता बैलेंस (Opening Balance)',
+        runningBalance: currentVendor.currentBalance,
+        createdAt: currentVendor.createdAt || Date.now(),
+        syncedToGoogle: true
+      };
+      return [openingEntry];
+    }
+    return [];
+  }, [ledgerEntries, currentVendor]);
+
   if (!isOpen || !currentVendor) return null;
 
   const handleShareWhatsApp = () => {
@@ -120,30 +144,6 @@ export const VendorLedgerModal: React.FC<VendorLedgerModalProps> = ({
       alert('सप्लायर बिल हटाने में त्रुटि: ' + (err?.message || 'अज्ञात समस्या'));
     }
   };
-
-  const effectiveLedgerEntries = useMemo(() => {
-    if (ledgerEntries.length > 0) return ledgerEntries;
-    if (currentVendor && (currentVendor.currentBalance || currentVendor.totalPurchased || currentVendor.totalPaid)) {
-      const openingEntry: VendorLedgerEntry = {
-        id: -999,
-        vendorId: currentVendor.id || 0,
-        vendorName: currentVendor.firmName || currentVendor.name,
-        type: 'PURCHASE',
-        amount: currentVendor.totalPurchased || currentVendor.currentBalance,
-        paidAmount: currentVendor.totalPaid || 0,
-        dueAmount: currentVendor.currentBalance,
-        billNumber: 'OPENING',
-        description: currentVendor.address === 'पहले का'
-          ? 'पूर्व बकाया खाता हिसाब (Previous Opening Balance)'
-          : 'प्रारंभिक उधारी / खाता बैलेंस (Opening Balance)',
-        runningBalance: currentVendor.currentBalance,
-        createdAt: currentVendor.createdAt || Date.now(),
-        syncedToGoogle: true
-      };
-      return [openingEntry];
-    }
-    return [];
-  }, [ledgerEntries, currentVendor]);
 
   const filteredEntries = effectiveLedgerEntries.filter((entry) => {
     if (activeFilter === 'ALL') return true;
