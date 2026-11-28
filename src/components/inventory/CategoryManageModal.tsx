@@ -3,7 +3,9 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { X, Plus, Layers, Trash2, Tag, Check, Sparkles } from 'lucide-react';
 import { db } from '../../db';
 import { useLanguage } from '../../context/LanguageContext';
+import { useSettings } from '../../context/SettingsContext';
 import { useCategories } from '../../utils/categories';
+import { syncCategoriesToGoogleSheets, deleteCategoryFromGoogleSheets } from '../../utils/googleSheetsSync';
 
 interface CategoryManageModalProps {
   isOpen: boolean;
@@ -17,6 +19,7 @@ export const CategoryManageModal: React.FC<CategoryManageModalProps> = ({
   onCategorySelected
 }) => {
   const { language } = useLanguage();
+  const { settings } = useSettings();
   const { categories, addCategory, deleteCategory } = useCategories();
   const items = useLiveQuery(() => db.items.toArray()) || [];
 
@@ -48,6 +51,10 @@ export const CategoryManageModal: React.FC<CategoryManageModalProps> = ({
       setNameEn('');
       setSuccessMsg(`श्रेणी "${newCat.nameHi}" सफलतापूर्वक जोड़ दी गई!`);
 
+      if (settings.googleSheetsUrl) {
+        syncCategoriesToGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl).catch(() => {});
+      }
+
       if (onCategorySelected) {
         onCategorySelected(newCat.id);
       }
@@ -67,6 +74,9 @@ export const CategoryManageModal: React.FC<CategoryManageModalProps> = ({
 
     if (confirm(message)) {
       await deleteCategory(categoryId);
+      if (settings.googleSheetsUrl) {
+        deleteCategoryFromGoogleSheets(settings.googleSheetsUrl, categoryId, settings.googleSheetDocumentUrl).catch(() => {});
+      }
     }
   };
 

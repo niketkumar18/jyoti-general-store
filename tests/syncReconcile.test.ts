@@ -285,7 +285,8 @@ test('GOOGLE_APPS_SCRIPT_TEMPLATE writes VendorLedger, prevents duplicates, and 
   const sandbox = {
     SpreadsheetApp: {
       getActiveSpreadsheet: () => ssMock,
-      openById: () => ssMock
+      openById: () => ssMock,
+      flush: () => {}
     },
     ContentService: {
       MimeType: { JSON: 'application/json' },
@@ -359,4 +360,44 @@ test('GOOGLE_APPS_SCRIPT_TEMPLATE writes VendorLedger, prevents duplicates, and 
   assert.equal(pullRes.vendors.length, 2);
   assert.equal(pullRes.vendorLedgers.length, 3);
   assert.equal(pullRes.vendorLedgers[1].runningBalance, 3880);
+
+  // 4. Test duplicate invoice payload elimination (e.g. MJ/SL/715 sent twice in same payload)
+  const dupPayload = {
+    action: 'SYNC_PENDING',
+    invoices: [
+      {
+        invoiceNumber: 'MJ/SL/715',
+        customerName: 'Niket',
+        customerMobile: '8050832752',
+        subtotal: 50,
+        discount: 0,
+        grandTotal: 50,
+        paidAmount: 0,
+        dueAmount: 50,
+        paymentMethod: 'CREDIT',
+        items: [{ itemId: 81, nameEn: '3pin sokit', nameHi: '3पिन शौक़ीत', unit: 'PIECE', quantity: 1, unitPrice: 25 }],
+        createdAt: 1795695700000
+      },
+      {
+        invoiceNumber: 'MJ/SL/715',
+        customerName: 'Niket',
+        customerMobile: '8050832752',
+        subtotal: 50,
+        discount: 0,
+        grandTotal: 50,
+        paidAmount: 0,
+        dueAmount: 50,
+        paymentMethod: 'CREDIT',
+        items: [{ itemId: 81, nameEn: '3pin sokit', nameHi: '3पिन शौक़ीत', unit: 'PIECE', quantity: 1, unitPrice: 25 }],
+        createdAt: 1795695700000
+      }
+    ]
+  };
+  gas.doPost({ postData: { contents: JSON.stringify(dupPayload) } });
+  assert.equal(sheets.get('Invoices')!.length, 3); // header + INV-1 + MJ/SL/715 (exactly 1 row for MJ/SL/715, NOT 2)
+
+  // 5. Test CLEAN_DUPLICATES action
+  const cleanRes = JSON.parse(gas.doGet({ parameter: { action: 'CLEAN_DUPLICATES' } }).getContent());
+  assert.equal(cleanRes.status, 'success');
+  assert.equal(sheets.get('Invoices')!.length, 3);
 });

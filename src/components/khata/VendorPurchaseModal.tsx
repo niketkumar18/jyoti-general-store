@@ -418,6 +418,7 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
   const [billImage, setBillImage] = useState<string | null>(null);
   const [notes, setNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Quick Add Vendor inline state
@@ -741,6 +742,8 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || isSubmitting) return;
+
     if (!selectedVendorId || typeof selectedVendorId !== 'number') {
       alert('कृपया सप्लायर (Vendor) चुनें या नया जोड़ें');
       return;
@@ -781,6 +784,7 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
 
     // Branch for Editing an Existing Purchase Bill
     if (entryToEdit && entryToEdit.id) {
+      submittingRef.current = true;
       setIsSubmitting(true);
       try {
         const processedItemsForLedger: Array<{
@@ -875,11 +879,13 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
         console.error('Failed to update stock purchase bill:', err);
         alert('सप्लायर बिल अपडेट करने में त्रुटि: ' + (err?.message || 'अज्ञात समस्या'));
       } finally {
+        submittingRef.current = false;
         setIsSubmitting(false);
       }
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
       const processedItemsForLedger: Array<{
@@ -1022,6 +1028,7 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
       console.error('Failed to record stock purchase:', err);
       alert('माल खरीद दर्ज करने में त्रुटि: ' + (err?.message || 'अज्ञात समस्या'));
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };

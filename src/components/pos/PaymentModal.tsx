@@ -87,6 +87,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const [cashTendered, setCashTendered] = useState<number>(effectiveGrandTotal);
   const [splitPaidAmount, setSplitPaidAmount] = useState<number>(Math.floor(effectiveGrandTotal / 2));
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [showUploadedQr, setShowUploadedQr] = useState(Boolean(settings.qrCodeImageUrl));
   const [copiedUpi, setCopiedUpi] = useState(false);
 
@@ -162,12 +163,23 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const upiPayUrl = `upi://pay?pa=${shopUpi}&pn=${shopNameEncoded}&am=${effectiveGrandTotal}&cu=INR&tn=DEN-Bill`;
 
   const processInvoiceCreation = async () => {
-    if (isSubmitting) return;
+    if (submittingRef.current || isSubmitting) return;
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
-      // 1. Generate sequential invoice number (matching myBillBook template MJ/SL/...)
-      const invoiceCount = await db.invoices.count();
-      const invoiceNumber = `MJ/SL/${670 + invoiceCount + 1}`;
+      // 1. Generate sequential invoice number (scan max existing number to avoid any duplicates)
+      let maxSeq = 670;
+      const allExistingInvoices = await db.invoices.toArray();
+      for (const inv of allExistingInvoices) {
+        if (inv.invoiceNumber) {
+          const m = inv.invoiceNumber.match(/MJ\/SL\/(\d+)/i);
+          if (m) {
+            const num = parseInt(m[1], 10);
+            if (num > maxSeq) maxSeq = num;
+          }
+        }
+      }
+      const invoiceNumber = `MJ/SL/${maxSeq + 1}`;
 
       const invoiceItems = cart.map((c) => ({
         itemId: c.itemId,
@@ -276,11 +288,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       console.error('Failed to create bill:', err);
       alert('बिल बनाने में त्रुटि हुई');
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
 
   const handleCompleteBill = () => {
+    if (submittingRef.current || isSubmitting) return;
+
     // If an item is currently being edited, auto-save it first so changes aren't lost
     if (editingItemId !== null) {
       handleSaveItemEdit(editingItemId);

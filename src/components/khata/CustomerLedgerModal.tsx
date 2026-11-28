@@ -26,6 +26,7 @@ import { ReceivePaymentModal } from './ReceivePaymentModal';
 import { InvoiceViewModal } from '../bill/InvoiceViewModal';
 import { CustomerBillEditModal } from '../bill/CustomerBillEditModal';
 import { deleteCustomerInvoice } from '../../utils/billManager';
+import { repairCustomerLinks, parseItemsSummary } from '../../utils/googleSheetsSync';
 
 interface CustomerLedgerModalProps {
   isOpen: boolean;
@@ -45,7 +46,12 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [invoiceToEdit, setInvoiceToEdit] = useState<Invoice | null>(null);
 
-  // Live Query customer ledger entries sorted newest-first (matches customerId OR customerName)
+  // Auto-repair any unlinked customer invoices or ledger records on modal open
+  React.useEffect(() => {
+    repairCustomerLinks().catch(() => {});
+  }, [customer?.id, customer?.name]);
+
+  // Live Query customer ledger entries sorted chronologically (resilient to customerId & name match)
   const ledgerEntries = useLiveQuery(
     async () => {
       if (!customer) return [];
@@ -57,20 +63,23 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
     [customer?.id, customer?.name]
   ) || [];
 
-  // Live Query customer invoices (matches customerId OR customerName/mobile)
+  // Live Query customer invoices (resilient to customerId, name, & mobile match)
   const customerInvoices = useLiveQuery(
     async () => {
       if (!customer) return [];
-      const targetName = (customer.name || '').trim().toLowerCase();
-      const targetMobile = (customer.mobile || '').trim();
       const all = await db.invoices.toArray();
-      return all
-        .filter((inv) => {
-          if (customer.id && inv.customerId === customer.id) return true;
-          if (targetMobile && targetMobile !== '0000000000' && (inv.customerMobile || '').trim() === targetMobile) return true;
-          return Boolean(targetName && (inv.customerName || '').trim().toLowerCase() === targetName);
-        })
-        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      const cId = customer.id;
+      const cName = customer.name ? customer.name.trim().toLowerCase() : '';
+      const cMob = customer.mobile ? customer.mobile.trim() : '';
+
+      const matched = all.filter(inv => {
+        if (cId && inv.customerId && inv.customerId === cId) return true;
+        if (cName && inv.customerName && inv.customerName.trim().toLowerCase() === cName) return true;
+        if (cMob && inv.customerMobile && inv.customerMobile.trim() === cMob && cMob !== '0000000000') return true;
+        return false;
+      });
+
+      return matched.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     },
     [customer?.id, customer?.name, customer?.mobile]
   ) || [];
@@ -89,7 +98,10 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
     const map = new Map<string | number, Invoice>();
     customerInvoices.forEach((inv) => {
       if (inv.id) map.set(inv.id, inv);
-      if (inv.invoiceNumber) map.set(inv.invoiceNumber, inv);
+      if (inv.invoiceNumber) {
+        map.set(inv.invoiceNumber, inv);
+        map.set(inv.invoiceNumber.trim(), inv);
+      }
     });
     return map;
   }, [customerInvoices]);
@@ -124,13 +136,17 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
     }
   };
 
-  const handleViewLedgerBill = (entry: any) => {
+  const handleViewLedgerBill = async (entry: any) => {
     // Check if matched invoice exists in map
     let inv: Invoice | undefined;
     if (entry.billId && invoiceMap.has(entry.billId)) {
       inv = invoiceMap.get(entry.billId);
-    } else if (entry.invoiceNumber && invoiceMap.has(entry.invoiceNumber)) {
-      inv = invoiceMap.get(entry.invoiceNumber);
+    } else if (entry.invoiceNumber) {
+      const cleanNum = entry.invoiceNumber.trim();
+      inv = invoiceMap.get(cleanNum) || invoiceMap.get(entry.invoiceNumber);
+      if (!inv) {
+        inv = await db.invoices.where('invoiceNumber').equals(cleanNum).first();
+      }
     }
 
     if (inv) {
@@ -139,19 +155,31 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
     }
 
     // Construct fallback invoice object from ledger data
-    const fallbackItems: InvoiceItem[] = entry.items && entry.items.length > 0
-      ? entry.items
-      : [
-          {
-            itemId: 0,
-            nameEn: entry.description || 'Kirana Items',
-            nameHi: entry.description || 'किराना सामान',
-            unit: 'PACKET',
-            quantity: 1,
-            unitPrice: entry.amount,
-            total: entry.amount
-          }
-        ];
+    let fallbackItems: InvoiceItem[] = [];
+    if (entry.items && entry.items.length > 0) {
+      fallbackItems = entry.items;
+    } else if (entry.itemsSummary) {
+      fallbackItems = parseItemsSummary(entry.itemsSummary, entry.amount);
+    } else if (entry.description) {
+      const descPart = entry.description.includes(':')
+        ? entry.description.split(':').slice(1).join(':').trim()
+        : entry.description;
+      fallbackItems = parseItemsSummary(descPart, entry.amount);
+    }
+
+    if (fallbackItems.length === 0) {
+      fallbackItems = [
+        {
+          itemId: 0,
+          nameEn: entry.description || 'Kirana Items',
+          nameHi: entry.description || 'किराना सामान',
+          unit: 'PACKET',
+          quantity: 1,
+          unitPrice: entry.amount,
+          total: entry.amount
+        }
+      ];
+    }
 
     const fallbackInvoice: Invoice = {
       id: entry.billId || entry.id,
@@ -287,10 +315,16 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
                       if (entry.items && entry.items.length > 0) {
                         itemsToDisplay = entry.items;
                       } else {
+                        const cleanNum = entry.invoiceNumber ? entry.invoiceNumber.trim() : '';
                         const matchedInv = (entry.billId && invoiceMap.get(entry.billId)) ||
-                          (entry.invoiceNumber && invoiceMap.get(entry.invoiceNumber));
-                        if (matchedInv && matchedInv.items) {
+                          (cleanNum && (invoiceMap.get(cleanNum) || invoiceMap.get(entry.invoiceNumber)));
+                        if (matchedInv && matchedInv.items && matchedInv.items.length > 0) {
                           itemsToDisplay = matchedInv.items;
+                        } else if (entry.itemsSummary) {
+                          itemsToDisplay = parseItemsSummary(entry.itemsSummary, entry.amount);
+                        } else if (entry.description && entry.description.includes(':')) {
+                          const descPart = entry.description.split(':').slice(1).join(':').trim();
+                          if (descPart) itemsToDisplay = parseItemsSummary(descPart, entry.amount);
                         }
                       }
 

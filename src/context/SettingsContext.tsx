@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useRef } from 'r
 import type { ShopSettings } from '../types';
 import { initialSettings, initializeDatabaseIfEmpty, DEFAULT_GOOGLE_SHEETS_URL, DEFAULT_GOOGLE_SHEET_DOCUMENT_URL, LEGACY_SCRIPT_IDS, LEGACY_JYOTI_SHEET_ID } from '../db/seedData';
 import { db } from '../db';
-import { syncTwoWay, syncPendingToGoogleSheets, syncFullDatabaseToGoogleSheets, forceCloudResetFromGoogleSheets, setupGoogleSheetTemplate } from '../utils/googleSheetsSync';
+import { syncTwoWay, syncPendingToGoogleSheets, syncFullDatabaseToGoogleSheets, forceCloudResetFromGoogleSheets, setupGoogleSheetTemplate, cleanDuplicatesInGoogleSheets } from '../utils/googleSheetsSync';
 
 interface SettingsContextType {
   settings: ShopSettings;
@@ -13,6 +13,7 @@ interface SettingsContextType {
   syncFullNow: () => Promise<string>;
   forceResetFromCloud: () => Promise<string>;
   createSheetTemplate: () => Promise<string>;
+  cleanDuplicatesNow: () => Promise<string>;
   triggerSilentSync: () => void;
 }
 
@@ -276,8 +277,25 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   };
 
+  const cleanDuplicatesNow = async (): Promise<string> => {
+    if (!settings.googleSheetsUrl) {
+      return 'कृपया पहले सेटिंग्स में Google Sheets URL दर्ज करें';
+    }
+    setIsSyncing(true);
+    isSyncingRef.current = true;
+    try {
+      const res = await cleanDuplicatesInGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
+      return res.message;
+    } catch (e: any) {
+      return e?.message || 'डुप्लीकेट हटाने में विफल';
+    } finally {
+      isSyncingRef.current = false;
+      setIsSyncing(false);
+    }
+  };
+
   return (
-    <SettingsContext.Provider value={{ settings, updateSettings, isOnline, isSyncing, syncNow, syncFullNow, forceResetFromCloud, createSheetTemplate, triggerSilentSync }}>
+    <SettingsContext.Provider value={{ settings, updateSettings, isOnline, isSyncing, syncNow, syncFullNow, forceResetFromCloud, createSheetTemplate, cleanDuplicatesNow, triggerSilentSync }}>
       {children}
     </SettingsContext.Provider>
   );

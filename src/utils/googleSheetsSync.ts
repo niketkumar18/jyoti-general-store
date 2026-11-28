@@ -1,5 +1,6 @@
 import { db } from '../db';
-import type { Invoice, Customer, InventoryItem, LedgerEntry, Vendor, VendorLedgerEntry, ShopSettings } from '../types';
+import type { Invoice, Customer, InventoryItem, LedgerEntry, Vendor, VendorLedgerEntry, ShopSettings, UnitType, InvoiceItem, ProductCategory } from '../types';
+import { DEFAULT_CATEGORIES, createCategorySlug } from './categories';
 import {
   createSyncSerializer,
   sanitizeVendorLedgersForSync,
@@ -145,7 +146,8 @@ var TEMPLATE_TABS = [
   { name: 'Customers', headers: ['ग्राहक का नाम', 'मोबाइल नंबर', 'उधारी सीमा (₹)', 'वर्तमान बकाया (₹)', 'जोखिम स्थिति', 'पता / विवरण'] },
   { name: 'Inventory', headers: ['सामान का नाम (हिंदी)', 'सामान का नाम (English)', 'श्रेणी', 'इकाई', 'बिक्री दर (₹)', 'खरीद दर (₹)', 'स्टॉक मात्रा', 'न्यूनतम स्टॉक चेतावनी', 'बारकोड', 'थोक सीमा', 'थोक दर (₹)', 'उपहार (मुफ्त)'] },
   { name: 'Vendors', headers: ['सप्लायर का नाम', 'फर्म / एजेंसी का नाम', 'मोबाइल नंबर', 'श्रेणी', 'बकाया देना (₹)', 'कुल खरीद (₹)', 'कुल भुगतान (₹)', 'पता / विवरण'] },
-  { name: 'VendorLedger', headers: ['तारीख व समय', 'सप्लायर का नाम', 'लेनदेन प्रकार', 'कुल राशि (₹)', 'भुगतान (₹)', 'बाकी (₹)', 'बिल सं.', 'सामान विवरण', 'शेष बकाया (₹)'] }
+  { name: 'VendorLedger', headers: ['तारीख व समय', 'सप्लायर का नाम', 'लेनदेन प्रकार', 'कुल राशि (₹)', 'भुगतान (₹)', 'बाकी (₹)', 'बिल सं.', 'सामान विवरण', 'शेष बकाया (₹)'] },
+  { name: 'Categories', headers: ['आईडी (ID)', 'श्रेणी नाम (हिंदी)', 'Category Name (English)', 'डिफ़ॉल्ट श्रेणी'] }
 ];
 
 function ensureTemplateSheets(ss) {
@@ -168,13 +170,14 @@ function ensureTemplateSheets(ss) {
       var homeRows = [
         ['🏪 DEN किराना POS एवं डिजिटल खाता बही (2-Way Live Sync Active)', ''],
         ['', ''],
-        ['📌 आपकी दुकान का सारा रिकॉर्ड नीचे दिए गए 6 अलग-अलग टैब्स (Tabs) में सुरक्षित है:', ''],
+        ['📌 आपकी दुकान का सारा रिकॉर्ड नीचे दिए गए 7 अलग-अलग टैब्स (Tabs) में सुरक्षित है:', ''],
         ['1. 🧾 Invoices टैब:', 'दुकान के सभी बिक्री बिल, छूट, नकद व उधार राशि'],
         ['2. 📒 Ledger टैब:', 'तारीख अनुसार ग्राहक उधारी (Debit) एवं जमा (Credit) का पूरा हिसाब'],
         ['3. 👥 Customers टैब:', 'ग्राहकों के नाम, फोन, उधारी सीमा व वर्तमान कुल बकाया'],
         ['4. 📦 Inventory टैब:', 'दुकान का सारा सामान, खरीद/बिक्री दर और मौजूदा स्टॉक'],
         ['5. 🏭 Vendors टैब:', 'थोक सप्लायर, डीलर, फर्म नाम और उनका बकाया हिसाब'],
         ['6. 🚚 VendorLedger टैब:', 'सप्लायर खरीद इनवर्ड बिल व भुगतान बहीखाता'],
+        ['7. 🏷️ Categories टैब:', 'दुकान के सामान की सभी श्रेणियां (Custom Categories)'],
         ['', ''],
         ['👉 मोबाइल, लैपटॉप या टैबलेट — सभी डिवाइस इसी गूगल शीट से 100% सिंक रहते हैं।', ''],
         ['अंतिम सिंक समय:', new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })]
@@ -259,6 +262,19 @@ function doGet(e) {
       status: 'success',
       sheetUrl: ss.getUrl(),
       message: 'Google Sheet template created successfully!'
+    })).setMimeType(ContentService.MimeType.JSON);
+  }
+
+  // 1b. DEDUPLICATE ALL ACTION (GET support)
+  if (action === 'CLEAN_DUPLICATES' || action === 'DEDUPLICATE_ALL') {
+    if (!ss) {
+      return ContentService.createTextOutput(JSON.stringify({ status: 'error', error: 'Spreadsheet not found' }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+    cleanupDuplicatesNow(ss);
+    return ContentService.createTextOutput(JSON.stringify({
+      status: 'success',
+      message: 'All duplicate rows removed from Google Sheet successfully!'
     })).setMimeType(ContentService.MimeType.JSON);
   }
 
@@ -461,6 +477,24 @@ function doGet(e) {
     }
     cleanVL.reverse();
 
+    // 7. Read Categories
+    var categories = [];
+    var sheetCat = ss.getSheetByName('Categories');
+    if (sheetCat && sheetCat.getLastRow() > 1) {
+      var dataCat = sheetCat.getRange(2, 1, sheetCat.getLastRow() - 1, 4).getValues();
+      for (var ci = 0; ci < dataCat.length; ci++) {
+        var rc = dataCat[ci];
+        if (rc[0] || rc[1]) {
+          categories.push({
+            id: String(rc[0] || '').trim(),
+            nameHi: String(rc[1] || '').trim(),
+            nameEn: String(rc[2] || '').trim(),
+            isDefault: rc[3] === true || String(rc[3]).toLowerCase() === 'true' || String(rc[3]) === 'हाँ'
+          });
+        }
+      }
+    }
+
     return ContentService.createTextOutput(JSON.stringify({
       status: 'success',
       sheetUrl: ss.getUrl(),
@@ -470,6 +504,7 @@ function doGet(e) {
       items: items,
       vendors: vendors,
       vendorLedgers: cleanVL,
+      categories: categories,
       timestamp: Date.now()
     })).setMimeType(ContentService.MimeType.JSON);
   }
@@ -543,18 +578,33 @@ function doPost(e) {
 
     // 3. WRITE INVOICES (Smart update or append - NO DUPLICATES)
     if (payload.invoices && payload.invoices.length > 0) {
+      // First deduplicate incoming payload by invoiceNumber
+      var cleanInvs = [];
+      var seenInPayload = {};
+      for (var ci = payload.invoices.length - 1; ci >= 0; ci--) {
+        var cInv = payload.invoices[ci];
+        if (cInv && cInv.invoiceNumber) {
+          var cNum = String(cInv.invoiceNumber).trim();
+          if (!seenInPayload[cNum]) {
+            seenInPayload[cNum] = true;
+            cleanInvs.push(cInv);
+          }
+        }
+      }
+      cleanInvs.reverse();
+
       var lastRowInv = sheetInvoices.getLastRow();
       var existingRowMap = {};
       if (lastRowInv > 1) {
         var existingNums = sheetInvoices.getRange(2, 2, lastRowInv - 1, 1).getValues();
         for (var ex = 0; ex < existingNums.length; ex++) {
           var n = String(existingNums[ex][0] || '').trim();
-          if (n) existingRowMap[n] = ex + 2;
+          if (n && !existingRowMap[n]) existingRowMap[n] = ex + 2;
         }
       }
 
       var invRowsToAppend = [];
-      payload.invoices.forEach(function(inv) {
+      cleanInvs.forEach(function(inv) {
         if (!inv.invoiceNumber) return;
         var invNum = String(inv.invoiceNumber).trim();
         var itemsSummary = (inv.items || []).map(function(it) {
@@ -576,17 +626,18 @@ function doPost(e) {
           JSON.stringify(inv.items || [])
         ];
 
-        if (existingRowMap[invNum]) {
+        if (existingRowMap[invNum] && existingRowMap[invNum] > 1) {
           sheetInvoices.getRange(existingRowMap[invNum], 1, 1, 12).setValues([rowValues]);
-        } else {
+        } else if (!existingRowMap[invNum]) {
           invRowsToAppend.push(rowValues);
-          existingRowMap[invNum] = lastRowInv + invRowsToAppend.length;
+          existingRowMap[invNum] = -1; // Queued for append; do not append twice in same batch
         }
       });
 
       if (invRowsToAppend.length > 0) {
         sheetInvoices.getRange(sheetInvoices.getLastRow() + 1, 1, invRowsToAppend.length, 12).setValues(invRowsToAppend);
       }
+      SpreadsheetApp.flush();
     }
 
     // 4. WRITE LEDGERS (Deduplicated write)
@@ -624,6 +675,7 @@ function doPost(e) {
       if (ledRowsToAppend.length > 0) {
         sheetLedger.getRange(sheetLedger.getLastRow() + 1, 1, ledRowsToAppend.length, 8).setValues(ledRowsToAppend);
       }
+      SpreadsheetApp.flush();
     }
 
     // 5. WRITE CUSTOMERS (Fast Bulk write)
@@ -729,6 +781,43 @@ function doPost(e) {
       if (vlRowsToAppend.length > 0) {
         sheetVL.getRange(sheetVL.getLastRow() + 1, 1, vlRowsToAppend.length, 9).setValues(vlRowsToAppend);
       }
+      SpreadsheetApp.flush();
+    }
+
+    // 8b. WRITE CATEGORIES (Smart update or append)
+    if (payload.categories && payload.categories.length > 0) {
+      var sheetCategories = getOrCreateSheet(ss, 'Categories', ['आईडी (ID)', 'श्रेणी नाम (हिंदी)', 'Category Name (English)', 'डिफ़ॉल्ट श्रेणी']);
+      var lastRowCat = sheetCategories.getLastRow();
+      var existingCatMap = {};
+      if (lastRowCat > 1) {
+        var existingCatData = sheetCategories.getRange(2, 1, lastRowCat - 1, 1).getValues();
+        for (var cxi = 0; cxi < existingCatData.length; cxi++) {
+          var cid = String(existingCatData[cxi][0] || '').trim();
+          if (cid) existingCatMap[cid] = cxi + 2;
+        }
+      }
+      var newCatRows = [];
+      for (var pci = 0; pci < payload.categories.length; pci++) {
+        var cat = payload.categories[pci];
+        if (!cat || (!cat.id && !cat.nameHi)) continue;
+        var catId = String(cat.id || '').trim();
+        var catRow = [
+          catId,
+          String(cat.nameHi || '').trim(),
+          String(cat.nameEn || '').trim(),
+          cat.isDefault ? 'हाँ' : 'नहीं'
+        ];
+        if (catId && existingCatMap[catId] && existingCatMap[catId] > 1) {
+          sheetCategories.getRange(existingCatMap[catId], 1, 1, 4).setValues([catRow]);
+        } else if (!existingCatMap[catId]) {
+          newCatRows.push(catRow);
+          existingCatMap[catId] = -1;
+        }
+      }
+      if (newCatRows.length > 0) {
+        sheetCategories.getRange(sheetCategories.getLastRow() + 1, 1, newCatRows.length, 4).setValues(newCatRows);
+      }
+      SpreadsheetApp.flush();
     }
 
     // 9. DELETE ITEM ACTION
@@ -787,6 +876,21 @@ function doPost(e) {
       }
     }
 
+    // 11b. DELETE CATEGORY ACTION
+    if (payload.action === 'DELETE_CATEGORY' && payload.categoryId) {
+      var sheetCatDel = ss.getSheetByName('Categories');
+      if (sheetCatDel && sheetCatDel.getLastRow() > 1) {
+        var dataCatDel = sheetCatDel.getRange(2, 1, sheetCatDel.getLastRow() - 1, 1).getValues();
+        var targetCatId = String(payload.categoryId).trim();
+        for (var dci = dataCatDel.length - 1; dci >= 0; dci--) {
+          if (String(dataCatDel[dci][0] || '').trim() === targetCatId) {
+            sheetCatDel.deleteRow(dci + 2);
+          }
+        }
+        SpreadsheetApp.flush();
+      }
+    }
+
     // 12. CLEANUP DUPLICATES ACTION
     if (payload.action === 'DEDUPLICATE_ALL' || payload.action === 'CLEAN_DUPLICATES') {
       cleanupDuplicatesNow(ss);
@@ -798,7 +902,7 @@ function doPost(e) {
 
     return ContentService.createTextOutput(JSON.stringify({
       status: 'success',
-      message: 'All 6 tabs synced successfully!'
+      message: 'All 7 tabs synced successfully!'
     })).setMimeType(ContentService.MimeType.JSON);
 
   } catch (err) {
@@ -886,6 +990,29 @@ function cleanupDuplicatesNow(ss) {
       sVL.getRange(2, 1, uniqueVL.length, 9).setValues(uniqueVL);
     }
   }
+
+  // 4. Deduplicate Categories
+  var sCat = ss.getSheetByName('Categories');
+  if (sCat && sCat.getLastRow() > 1) {
+    var dataCatC = sCat.getRange(2, 1, sCat.getLastRow() - 1, 4).getValues();
+    var seenCatC = {};
+    var uniqueCatC = [];
+    for (var m = dataCatC.length - 1; m >= 0; m--) {
+      var catKey = String(dataCatC[m][0] || dataCatC[m][1] || '').trim();
+      if (catKey && !seenCatC[catKey]) {
+        seenCatC[catKey] = true;
+        uniqueCatC.push(dataCatC[m]);
+      }
+    }
+    uniqueCatC.reverse();
+    sCat.clearContents();
+    sCat.getRange(1, 1, 1, 4).setValues([['आईडी (ID)', 'श्रेणी नाम (हिंदी)', 'Category Name (English)', 'डिफ़ॉल्ट श्रेणी']]);
+    if (uniqueCatC.length > 0) {
+      sCat.getRange(2, 1, uniqueCatC.length, 4).setValues(uniqueCatC);
+    }
+  }
+
+  SpreadsheetApp.flush();
 }
 
 /**
@@ -895,7 +1022,7 @@ function setupAllTabsNow() {
   var ss = resolveSpreadsheet(null, null);
   if (!ss) return;
   ensureTemplateSheets(ss);
-  Logger.log('Success! Clean Google Sheet template created with all 6 tabs.');
+  Logger.log('Success! Clean Google Sheet template created with all 7 tabs.');
 }
 `;
 
@@ -929,6 +1056,16 @@ export function validateWebhookUrl(url?: string): { valid: boolean; error?: stri
     };
   }
   return { valid: true };
+}
+
+export async function getAllCategoriesForSync(): Promise<ProductCategory[]> {
+  try {
+    const record = await db.settings.get('custom_categories');
+    const customList: ProductCategory[] = record?.value || [];
+    return [...DEFAULT_CATEGORIES, ...customList];
+  } catch (err) {
+    return DEFAULT_CATEGORIES;
+  }
 }
 
 /**
@@ -970,16 +1107,57 @@ async function pushPendingInternal(
     const allItems = await db.items.toArray();
     const allCustomers = await db.customers.toArray();
     const allVendors = await db.vendors.toArray();
+    const allCategories = await getAllCategoriesForSync();
+
+    // Deduplicate unsyncedInvoices by invoiceNumber (keep latest)
+    const uniqueUnsyncedInvoices: Invoice[] = [];
+    const seenInvNums = new Set<string>();
+    for (let i = unsyncedInvoices.length - 1; i >= 0; i--) {
+      const inv = unsyncedInvoices[i];
+      const num = inv.invoiceNumber ? inv.invoiceNumber.trim() : '';
+      if (!num || !seenInvNums.has(num)) {
+        if (num) seenInvNums.add(num);
+        uniqueUnsyncedInvoices.push(inv);
+      }
+    }
+    uniqueUnsyncedInvoices.reverse();
+
+    // Deduplicate unsyncedLedgers by unique composite key
+    const uniqueUnsyncedLedgers: LedgerEntry[] = [];
+    const seenLedgerKeys = new Set<string>();
+    for (let j = unsyncedLedgers.length - 1; j >= 0; j--) {
+      const led = unsyncedLedgers[j];
+      const key = `${led.customerName}_${led.type}_${led.amount}_${led.invoiceNumber || ''}_${led.description || ''}`;
+      if (!seenLedgerKeys.has(key)) {
+        seenLedgerKeys.add(key);
+        uniqueUnsyncedLedgers.push(led);
+      }
+    }
+    uniqueUnsyncedLedgers.reverse();
+
+    // Deduplicate unsyncedVendorLedgers by unique composite key
+    const uniqueUnsyncedVendorLedgers: VendorLedgerEntry[] = [];
+    const seenVLKeys = new Set<string>();
+    for (let k = unsyncedVendorLedgers.length - 1; k >= 0; k--) {
+      const vl = unsyncedVendorLedgers[k];
+      const vlKey = `${vl.vendorName}_${vl.type}_${vl.amount}_${vl.billNumber || ''}_${vl.description || ''}`;
+      if (!seenVLKeys.has(vlKey)) {
+        seenVLKeys.add(vlKey);
+        uniqueUnsyncedVendorLedgers.push(vl);
+      }
+    }
+    uniqueUnsyncedVendorLedgers.reverse();
 
     const payload = {
       action: 'SYNC_PENDING',
       sheetId: extractSheetId(sheetDocumentUrl),
-      invoices: unsyncedInvoices,
-      ledgers: unsyncedLedgers,
-      vendorLedgers: sanitizeVendorLedgersForSync(unsyncedVendorLedgers),
+      invoices: uniqueUnsyncedInvoices,
+      ledgers: uniqueUnsyncedLedgers,
+      vendorLedgers: sanitizeVendorLedgersForSync(uniqueUnsyncedVendorLedgers),
       items: allItems,
       customers: allCustomers,
       vendors: allVendors,
+      categories: allCategories,
       timestamp: Date.now()
     };
 
@@ -1022,6 +1200,177 @@ export function syncPendingToGoogleSheets(
   sheetDocumentUrl?: string
 ): Promise<SyncResult> {
   return runSerializedSync(() => pushPendingInternal(webhookUrl, sheetDocumentUrl));
+}
+
+export function normalizeUnit(raw?: string): UnitType {
+  if (!raw) return 'PIECE';
+  const u = raw.trim().toUpperCase();
+  if (u === 'KG' || u === 'KILO' || u === 'किलो' || u === 'किग्रा') return 'KG';
+  if (u === 'GM' || u === 'GRAM' || u === 'ग्राम') return 'GM';
+  if (u === 'LTR' || u === 'LITRE' || u === 'LITER' || u === 'लीटर') return 'LITRE';
+  if (u === 'ML' || u === 'एमएल') return 'ML';
+  if (u === 'PKT' || u === 'PACKET' || u === 'पैकेट') return 'PACKET';
+  if (u === 'DOZEN' || u === 'दर्जन') return 'DOZEN';
+  return 'PIECE';
+}
+
+/**
+ * 📦 Robust parser for string items summary (e.g. "अरहर दाल (1 KG @ ₹160), फॉर्च्यून तेल (1 LTR @ ₹155)")
+ */
+export function parseItemsSummary(summary?: string, totalAmount: number = 0): InvoiceItem[] {
+  if (!summary || !summary.trim()) return [];
+  let clean = summary.trim();
+  if (clean.includes(':')) {
+    const partsColon = clean.split(':');
+    if (partsColon[0].toLowerCase().includes('बिल') || partsColon[0].toLowerCase().includes('bill')) {
+      clean = partsColon.slice(1).join(':').trim();
+    }
+  }
+  const parts = clean.split(',').map(s => s.trim()).filter(Boolean);
+  const items: InvoiceItem[] = [];
+
+  for (const part of parts) {
+    const match = part.match(/^(.+?)\s*\(\s*([\d.]+)\s*([A-Za-z\u0900-\u097F]+)?(?:\s*@\s*₹?\s*([\d.]+))?\s*\)$/);
+    if (match) {
+      const name = match[1].trim();
+      const qty = parseFloat(match[2]) || 1;
+      const unit = normalizeUnit(match[3]);
+      const price = match[4] ? parseFloat(match[4]) : (totalAmount / (parts.length || 1));
+      items.push({
+        itemId: 0,
+        nameHi: name,
+        nameEn: name,
+        unit: unit,
+        quantity: qty,
+        unitPrice: price,
+        total: Math.round(qty * price)
+      });
+    } else {
+      items.push({
+        itemId: 0,
+        nameHi: part,
+        nameEn: part,
+        unit: 'PIECE',
+        quantity: 1,
+        unitPrice: Math.round(totalAmount / (parts.length || 1)),
+        total: Math.round(totalAmount / (parts.length || 1))
+      });
+    }
+  }
+
+  return items.length > 0 ? items : [
+    {
+      itemId: 0,
+      nameHi: clean,
+      nameEn: clean,
+      unit: 'PIECE',
+      quantity: 1,
+      unitPrice: totalAmount,
+      total: totalAmount
+    }
+  ];
+}
+
+/**
+ * 🔗 Self-healing backfill function
+ * Automatically links any invoices, customer ledgers, and vendor ledgers
+ * that are missing customerId / vendorId or items/billId across devices.
+ */
+export async function repairCustomerLinks(): Promise<void> {
+  try {
+    const [allCustomers, allInvoices, allLedgers, allVendors, allVL] = await Promise.all([
+      db.customers.toArray(),
+      db.invoices.toArray(),
+      db.ledger.toArray(),
+      db.vendors.toArray(),
+      db.vendorLedger.toArray()
+    ]);
+
+    // Build customer lookup maps
+    const custByName = new Map<string, Customer>();
+    const custByMobile = new Map<string, Customer>();
+    for (const c of allCustomers) {
+      if (c.id) {
+        if (c.name) custByName.set(c.name.trim().toLowerCase(), c);
+        if (c.mobile && c.mobile !== '0000000000') custByMobile.set(c.mobile.trim(), c);
+      }
+    }
+
+    // Build invoice lookup map by invoiceNumber
+    const invByNumber = new Map<string, Invoice>();
+    for (const inv of allInvoices) {
+      if (inv.invoiceNumber) {
+        invByNumber.set(inv.invoiceNumber.trim(), inv);
+      }
+    }
+
+    // 1. Repair Invoices missing customerId
+    for (const inv of allInvoices) {
+      if (!inv.id) continue;
+      const mob = inv.customerMobile?.trim();
+      const name = inv.customerName?.trim().toLowerCase();
+      const matched = (mob && custByMobile.get(mob)) || (name && custByName.get(name));
+
+      if (matched && matched.id && inv.customerId !== matched.id) {
+        await db.invoices.update(inv.id, { customerId: matched.id });
+        inv.customerId = matched.id;
+      }
+    }
+
+    // 2. Repair Ledgers missing customerId, items, or billId
+    for (const led of allLedgers) {
+      if (!led.id) continue;
+      const updates: any = {};
+      const name = led.customerName?.trim().toLowerCase();
+      const matchedCust = name ? custByName.get(name) : undefined;
+
+      if ((!led.customerId || led.customerId === 0) && matchedCust?.id) {
+        updates.customerId = matchedCust.id;
+      }
+
+      const invNum = led.invoiceNumber?.trim();
+      if (invNum && invByNumber.has(invNum)) {
+        const matchedInv = invByNumber.get(invNum)!;
+        if (!led.billId && matchedInv.id) {
+          updates.billId = matchedInv.id;
+        }
+        if ((!led.items || led.items.length === 0) && matchedInv.items && matchedInv.items.length > 0) {
+          updates.items = matchedInv.items;
+        }
+        if (!led.itemsSummary && matchedInv.itemsSummary) {
+          updates.itemsSummary = matchedInv.itemsSummary;
+        }
+      } else if ((!led.items || led.items.length === 0) && (led.itemsSummary || led.description)) {
+        const parsed = parseItemsSummary(led.itemsSummary || led.description, led.amount);
+        if (parsed.length > 0) {
+          updates.items = parsed;
+        }
+      }
+
+      if (Object.keys(updates).length > 0) {
+        await db.ledger.update(led.id, updates);
+      }
+    }
+
+    // 3. Repair VendorLedger missing vendorId
+    const vendorByName = new Map<string, Vendor>();
+    for (const v of allVendors) {
+      if (v.id && v.name) {
+        vendorByName.set(v.name.trim().toLowerCase(), v);
+      }
+    }
+
+    for (const vl of allVL) {
+      if (!vl.id) continue;
+      const vName = vl.vendorName?.trim().toLowerCase();
+      const matchedV = vName ? vendorByName.get(vName) : undefined;
+      if ((!vl.vendorId || vl.vendorId === 0) && matchedV?.id) {
+        await db.vendorLedger.update(vl.id, { vendorId: matchedV.id });
+      }
+    }
+  } catch (err) {
+    console.error('repairCustomerLinks error:', err);
+  }
 }
 
 /**
@@ -1101,10 +1450,56 @@ async function pullInternal(
     let updatedItemsCount = 0;
     let updatedVendorsCount = 0;
 
-    // A. Sync Invoices from Cloud into Local IndexedDB (Deduplicated)
-    if (Array.isArray(data.invoices)) {
-      const allLocalInvoices = await db.invoices.toArray();
+    // 1. Sync Customers from Cloud FIRST (Google Sheet is Source of Truth)
+    // This guarantees all customer records exist with their local IDs before syncing Invoices & Ledgers!
+    if (Array.isArray(data.customers)) {
+      updatedCustomersCount = await reconcileCustomers(
+        db.customers,
+        data.customers,
+        async (localC) => {
+          if (localC.name) {
+            await db.ledger.where('customerName').equals(localC.name).delete().catch(() => {});
+          }
+        }
+      );
+    }
 
+    // Populate lookup maps for fast customer linking
+    const allLocalCust = await db.customers.toArray();
+    const customerMapByName = new Map<string, Customer>();
+    const customerMapByMobile = new Map<string, Customer>();
+    allLocalCust.forEach(c => {
+      if (c.id) {
+        if (c.name) customerMapByName.set(c.name.trim().toLowerCase(), c);
+        if (c.mobile && c.mobile !== '0000000000') customerMapByMobile.set(c.mobile.trim(), c);
+      }
+    });
+
+    // 2. Sync Invoices from Cloud into Local IndexedDB (Deduplicated & Customer-Linked)
+    const allLocalInvoices = await db.invoices.toArray();
+
+    // Auto-prune any local duplicate invoices by invoiceNumber (keep latest ID, delete older duplicate IDs)
+    const localInvoicesByNum = new Map<string, Invoice[]>();
+    for (const inv of allLocalInvoices) {
+      if (inv.invoiceNumber) {
+        const n = inv.invoiceNumber.trim();
+        const arr = localInvoicesByNum.get(n) || [];
+        arr.push(inv);
+        localInvoicesByNum.set(n, arr);
+      }
+    }
+    for (const [, list] of localInvoicesByNum.entries()) {
+      if (list.length > 1) {
+        list.sort((a, b) => (b.id || 0) - (a.id || 0));
+        for (let i = 1; i < list.length; i++) {
+          if (list[i].id) {
+            await db.invoices.delete(list[i].id!);
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(data.invoices) && data.invoices.length > 0) {
       // Deduplicate cloud invoices by invoiceNumber (keep latest)
       const cleanCloudInvoices: any[] = [];
       const cloudInvNums = new Set<string>();
@@ -1125,27 +1520,40 @@ async function pullInternal(
         const exists = allLocalInvoices.find(i => i.invoiceNumber === invNum);
         const parsedCreatedAt = parseDateCell(cloudInv.createdAt);
 
-        if (!exists) {
-          const items = (Array.isArray(cloudInv.items) && cloudInv.items.length > 0)
-            ? cloudInv.items
-            : [
-                {
-                  itemId: 0,
-                  nameEn: cloudInv.itemsSummary || 'General Kirana Items',
-                  nameHi: cloudInv.itemsSummary || 'दुकान का राशन',
-                  unit: 'PIECE' as const,
-                  quantity: 1,
-                  unitPrice: cloudInv.grandTotal || 0,
-                  total: cloudInv.grandTotal || 0
-                }
-              ];
+        // Resolve customerId for this invoice
+        const cMob = cloudInv.customerMobile ? String(cloudInv.customerMobile).trim() : '';
+        const cName = cloudInv.customerName ? String(cloudInv.customerName).trim().toLowerCase() : '';
+        const matchedCust = (cMob && customerMapByMobile.get(cMob)) || (cName && customerMapByName.get(cName));
+        const resolvedCustomerId = matchedCust?.id || cloudInv.customerId || undefined;
 
-          const newId = await db.invoices.add({
+        // Parse items cleanly from JSON array or itemsSummary string
+        let items: InvoiceItem[] = [];
+        if (Array.isArray(cloudInv.items) && cloudInv.items.length > 0) {
+          items = cloudInv.items;
+        } else if (cloudInv.itemsSummary) {
+          items = parseItemsSummary(cloudInv.itemsSummary, cloudInv.grandTotal);
+        } else {
+          items = [
+            {
+              itemId: 0,
+              nameEn: 'General Kirana Items',
+              nameHi: 'दुकान का राशन',
+              unit: 'PIECE' as const,
+              quantity: 1,
+              unitPrice: cloudInv.grandTotal || 0,
+              total: cloudInv.grandTotal || 0
+            }
+          ];
+        }
+
+        if (!exists) {
+          const newInvoiceData = {
             invoiceNumber: invNum,
+            customerId: resolvedCustomerId,
             customerName: cloudInv.customerName || 'नकद ग्राहक',
             customerMobile: cloudInv.customerMobile || '',
             items: items,
-            subtotal: cloudInv.subtotal ?? cloudInv.grandTotal,
+            subtotal: cloudInv.subtotal || cloudInv.grandTotal,
             discount: cloudInv.discount || 0,
             grandTotal: cloudInv.grandTotal,
             paidAmount: cloudInv.paidAmount,
@@ -1153,53 +1561,42 @@ async function pullInternal(
             paymentMethod: cloudInv.paymentMethod || 'CASH',
             syncedToGoogle: true,
             createdAt: parsedCreatedAt
-          });
+          };
+          const newId = await db.invoices.add(newInvoiceData as any);
           allLocalInvoices.push({
             id: newId,
-            invoiceNumber: invNum,
-            customerName: cloudInv.customerName || 'नकद ग्राहक',
-            customerMobile: cloudInv.customerMobile || '',
-            items: items,
-            subtotal: cloudInv.subtotal ?? cloudInv.grandTotal,
-            discount: cloudInv.discount || 0,
-            grandTotal: cloudInv.grandTotal,
-            paidAmount: cloudInv.paidAmount,
-            dueAmount: cloudInv.dueAmount,
-            paymentMethod: cloudInv.paymentMethod || 'CASH',
-            syncedToGoogle: true,
-            createdAt: parsedCreatedAt
+            ...newInvoiceData
           });
           newInvoicesCount++;
         } else if (exists && exists.id) {
-          if (
-            exists.paidAmount !== cloudInv.paidAmount ||
-            exists.dueAmount !== cloudInv.dueAmount ||
-            exists.grandTotal !== cloudInv.grandTotal ||
-            exists.discount !== cloudInv.discount ||
-            exists.customerName !== cloudInv.customerName ||
-            exists.createdAt !== parsedCreatedAt
-          ) {
-            await db.invoices.update(exists.id, {
-              paidAmount: cloudInv.paidAmount,
-              dueAmount: cloudInv.dueAmount,
-              grandTotal: cloudInv.grandTotal,
-              discount: cloudInv.discount || 0,
-              subtotal: cloudInv.subtotal || cloudInv.grandTotal,
-              paymentMethod: cloudInv.paymentMethod || exists.paymentMethod,
-              customerName: cloudInv.customerName || exists.customerName,
-              customerMobile: cloudInv.customerMobile || exists.customerMobile,
-              createdAt: parsedCreatedAt
-            });
+          const updates: any = {};
+          if (resolvedCustomerId && exists.customerId !== resolvedCustomerId) {
+            updates.customerId = resolvedCustomerId;
+            exists.customerId = resolvedCustomerId;
+          }
+          if ((!exists.items || exists.items.length <= 1) && items.length > 0) {
+            updates.items = items;
+            exists.items = items;
+          }
+          if (exists.paidAmount !== cloudInv.paidAmount) updates.paidAmount = cloudInv.paidAmount;
+          if (exists.dueAmount !== cloudInv.dueAmount) updates.dueAmount = cloudInv.dueAmount;
+          if (exists.grandTotal !== cloudInv.grandTotal) updates.grandTotal = cloudInv.grandTotal;
+          if (exists.discount !== cloudInv.discount) updates.discount = cloudInv.discount || 0;
+          if (exists.customerName !== cloudInv.customerName) updates.customerName = cloudInv.customerName || exists.customerName;
+          if (cloudInv.customerMobile && exists.customerMobile !== cloudInv.customerMobile) updates.customerMobile = cloudInv.customerMobile;
+          if (exists.createdAt !== parsedCreatedAt) updates.createdAt = parsedCreatedAt;
+
+          if (Object.keys(updates).length > 0) {
+            await db.invoices.update(exists.id, updates);
           }
         }
       }
 
       // If an invoice was deleted from Google Sheets, delete it locally as well
-      // (Purge any fake sample invoices or deleted cloud invoices)
       const nowTs = Date.now();
       for (const localInv of allLocalInvoices) {
         if (!localInv.id) continue;
-        const isFreshLocal = !localInv.syncedToGoogle && localInv.createdAt && (nowTs - localInv.createdAt < 60000);
+        const isFreshLocal = localInv.createdAt && (nowTs - localInv.createdAt < 60000);
         const isSampleInvoice = localInv.invoiceNumber && localInv.invoiceNumber.startsWith('INV-');
         const notInCloud = localInv.invoiceNumber && !cloudInvNums.has(localInv.invoiceNumber.trim());
 
@@ -1209,9 +1606,31 @@ async function pullInternal(
       }
     }
 
-    // B. Sync Ledger from Cloud (Deduplicated)
-    if (Array.isArray(data.ledgers)) {
+    // 3. Sync Ledger from Cloud (Deduplicated, Linked to Customer & Invoices)
+    if (Array.isArray(data.ledgers) && data.ledgers.length > 0) {
       const allLocalLedgers = await db.ledger.toArray();
+
+      // Auto-prune any local duplicate DEBIT ledgers by invoiceNumber (keep latest ID, delete older duplicate IDs)
+      const localLedgersByInv = new Map<string, LedgerEntry[]>();
+      for (const led of allLocalLedgers) {
+        if (led.invoiceNumber && led.type === 'DEBIT') {
+          const n = led.invoiceNumber.trim();
+          const arr = localLedgersByInv.get(n) || [];
+          arr.push(led);
+          localLedgersByInv.set(n, arr);
+        }
+      }
+      for (const [, list] of localLedgersByInv.entries()) {
+        if (list.length > 1) {
+          list.sort((a, b) => (b.id || 0) - (a.id || 0));
+          for (let i = 1; i < list.length; i++) {
+            if (list[i].id) {
+              await db.ledger.delete(list[i].id!);
+            }
+          }
+        }
+      }
+
       const cleanLedgers: any[] = [];
       const seenLedKeys = new Set<string>();
 
@@ -1229,21 +1648,36 @@ async function pullInternal(
 
       for (const cloudLed of cleanLedgers) {
         const parsedCreatedAt = parseDateCell(cloudLed.createdAt);
+        const cName = cloudLed.customerName ? String(cloudLed.customerName).trim().toLowerCase() : '';
+        const matchedCust = cName ? customerMapByName.get(cName) : undefined;
+        const resolvedCustomerId = matchedCust?.id || 0;
+
+        const cleanInvNum = cloudLed.invoiceNumber ? String(cloudLed.invoiceNumber).trim() : '';
+        const matchedInv = cleanInvNum ? allLocalInvoices.find(i => i.invoiceNumber === cleanInvNum) : undefined;
+        const billId = matchedInv?.id;
+        const ledgerItems = matchedInv?.items && matchedInv.items.length > 0 
+          ? matchedInv.items 
+          : (cloudLed.description ? parseItemsSummary(cloudLed.description, Number(cloudLed.amount) || 0) : undefined);
+        const ledgerItemsSummary = matchedInv?.itemsSummary || (ledgerItems ? ledgerItems.map(it => `${it.nameHi || it.nameEn} (${it.quantity} ${it.unit})`).join(', ') : '');
+
         const existing = allLocalLedgers.find((l) => 
           l.customerName === cloudLed.customerName && 
           l.type === cloudLed.type &&
           Number(l.amount) === Number(cloudLed.amount) &&
-          (cloudLed.invoiceNumber ? l.invoiceNumber === cloudLed.invoiceNumber : true)
+          (cleanInvNum ? l.invoiceNumber === cleanInvNum : true)
         );
 
         if (!existing) {
-          const newEntry = {
-            customerId: 0,
+          const newEntry: LedgerEntry = {
+            customerId: resolvedCustomerId,
             customerName: cloudLed.customerName,
             type: cloudLed.type,
             amount: Number(cloudLed.amount) || 0,
             paymentMode: cloudLed.paymentMode,
-            invoiceNumber: cloudLed.invoiceNumber,
+            invoiceNumber: cleanInvNum || undefined,
+            billId: billId,
+            items: ledgerItems,
+            itemsSummary: ledgerItemsSummary || undefined,
             description: cloudLed.description || '',
             runningBalance: Number(cloudLed.runningBalance) || 0,
             syncedToGoogle: true,
@@ -1252,29 +1686,25 @@ async function pullInternal(
           const newId = await db.ledger.add(newEntry);
           allLocalLedgers.push({ ...newEntry, id: newId });
           newLedgersCount++;
-        }
-      }
-
-      if (cleanLedgers.length === 0 && (!Array.isArray(data.customers) || data.customers.length === 0) && (!Array.isArray(data.invoices) || data.invoices.length === 0)) {
-        for (const localLed of allLocalLedgers) {
-          if (localLed.id && localLed.syncedToGoogle) {
-            await db.ledger.delete(localLed.id);
+        } else if (existing && existing.id) {
+          const updates: any = {};
+          if ((!existing.customerId || existing.customerId === 0) && resolvedCustomerId > 0) {
+            updates.customerId = resolvedCustomerId;
+          }
+          if (!existing.billId && billId) {
+            updates.billId = billId;
+          }
+          if ((!existing.items || existing.items.length === 0) && ledgerItems && ledgerItems.length > 0) {
+            updates.items = ledgerItems;
+          }
+          if (!existing.itemsSummary && ledgerItemsSummary) {
+            updates.itemsSummary = ledgerItemsSummary;
+          }
+          if (Object.keys(updates).length > 0) {
+            await db.ledger.update(existing.id, updates);
           }
         }
       }
-    }
-
-    // C. Sync Customers from Cloud (Google Sheet is Source of Truth)
-    if (Array.isArray(data.customers)) {
-      updatedCustomersCount = await reconcileCustomers(
-        db.customers,
-        data.customers,
-        async (localC) => {
-          if (localC.name) {
-            await db.ledger.where('customerName').equals(localC.name).delete().catch(() => {});
-          }
-        }
-      );
     }
 
     // D. Sync Inventory Items & Stock from Cloud (Google Sheet is Source of Truth)
@@ -1386,6 +1816,28 @@ async function pullInternal(
     // F. Sync VendorLedger from Cloud (Deduplicated)
     if (Array.isArray(data.vendorLedgers)) {
       const allLocalVL = await db.vendorLedger.toArray();
+
+      // Auto-prune any local duplicate vendor ledger entries by billNumber/key
+      const localVLByBill = new Map<string, VendorLedgerEntry[]>();
+      for (const vl of allLocalVL) {
+        if (vl.billNumber && vl.type === 'PURCHASE') {
+          const k = `${vl.vendorId || vl.vendorName}_${vl.billNumber.trim()}`;
+          const arr = localVLByBill.get(k) || [];
+          arr.push(vl);
+          localVLByBill.set(k, arr);
+        }
+      }
+      for (const [, list] of localVLByBill.entries()) {
+        if (list.length > 1) {
+          list.sort((a, b) => (b.id || 0) - (a.id || 0));
+          for (let i = 1; i < list.length; i++) {
+            if (list[i].id) {
+              await db.vendorLedger.delete(list[i].id!);
+            }
+          }
+        }
+      }
+
       const allLocalVendors = await db.vendors.toArray();
       const cleanVL: any[] = [];
       const seenVLKeys = new Set<string>();
@@ -1446,6 +1898,34 @@ async function pullInternal(
         }
       }
     }
+
+    // 8. Sync Categories from Cloud into local custom_categories
+    if (Array.isArray(data.categories)) {
+      const defaultIds = new Set(DEFAULT_CATEGORIES.map(c => c.id));
+      const customFromCloud: ProductCategory[] = [];
+      for (const cat of data.categories) {
+        const id = String(cat.id || '').trim();
+        const nameHi = String(cat.nameHi || '').trim();
+        const nameEn = String(cat.nameEn || '').trim();
+        if (!id && !nameHi) continue;
+        if (defaultIds.has(id)) continue;
+        customFromCloud.push({
+          id: id || createCategorySlug(nameHi),
+          nameHi: nameHi || nameEn,
+          nameEn: nameEn || nameHi,
+          isDefault: false
+        });
+      }
+      if (customFromCloud.length > 0 || data.categories.length > 0) {
+        await db.settings.put({
+          key: 'custom_categories',
+          value: customFromCloud
+        });
+      }
+    }
+
+    // 7. Auto-repair and link any orphaned invoices/ledgers to local customers & vendors
+    await repairCustomerLinks();
 
     return {
       success: true,
@@ -1643,6 +2123,109 @@ export function forceCloudResetFromGoogleSheets(
 }
 
 /**
+ * ⚡ CLEAN DUPLICATES: Deduplicates local IndexedDB and triggers
+ * cleanupDuplicatesNow in connected Google Sheet (Invoices, Ledger, VendorLedger)
+ */
+export function cleanDuplicatesInGoogleSheets(
+  webhookUrl: string,
+  sheetDocumentUrl?: string
+): Promise<{ success: boolean; message: string }> {
+  const check = validateWebhookUrl(webhookUrl);
+  if (!check.valid) {
+    return Promise.resolve({ success: false, message: check.error || 'अमान्य Webhook URL' });
+  }
+
+  return runSerializedSync(async () => {
+    try {
+      // 1. Prune local duplicates in IndexedDB first
+      const allLocalInvoices = await db.invoices.toArray();
+      const localInvoicesByNum = new Map<string, Invoice[]>();
+      for (const inv of allLocalInvoices) {
+        if (inv.invoiceNumber) {
+          const n = inv.invoiceNumber.trim();
+          const arr = localInvoicesByNum.get(n) || [];
+          arr.push(inv);
+          localInvoicesByNum.set(n, arr);
+        }
+      }
+      let prunedInvs = 0;
+      for (const [, list] of localInvoicesByNum.entries()) {
+        if (list.length > 1) {
+          list.sort((a, b) => (b.id || 0) - (a.id || 0));
+          for (let i = 1; i < list.length; i++) {
+            if (list[i].id) {
+              await db.invoices.delete(list[i].id!);
+              prunedInvs++;
+            }
+          }
+        }
+      }
+
+      const allLocalLedgers = await db.ledger.toArray();
+      const localLedgersByInv = new Map<string, LedgerEntry[]>();
+      for (const led of allLocalLedgers) {
+        if (led.invoiceNumber && led.type === 'DEBIT') {
+          const n = led.invoiceNumber.trim();
+          const arr = localLedgersByInv.get(n) || [];
+          arr.push(led);
+          localLedgersByInv.set(n, arr);
+        }
+      }
+      let prunedLed = 0;
+      for (const [, list] of localLedgersByInv.entries()) {
+        if (list.length > 1) {
+          list.sort((a, b) => (b.id || 0) - (a.id || 0));
+          for (let i = 1; i < list.length; i++) {
+            if (list[i].id) {
+              await db.ledger.delete(list[i].id!);
+              prunedLed++;
+            }
+          }
+        }
+      }
+
+      // 2. Trigger Apps Script to cleanup duplicate rows in Google Sheet
+      const sheetId = extractSheetId(sheetDocumentUrl) || '';
+      const cleanUrl = `${webhookUrl.trim()}${webhookUrl.includes('?') ? '&' : '?'}action=CLEAN_DUPLICATES&sheetId=${encodeURIComponent(sheetId)}&_t=${Date.now()}`;
+      const resp = await fetchWithTimeout(cleanUrl, {}, 15000).catch(() => null);
+      if (resp && resp.ok) {
+        const data = await resp.json().catch(() => null);
+        if (data && data.status === 'success') {
+          return {
+            success: true,
+            message: `✅ Google Sheet और स्थानीय ऐप से सभी डुप्लीकेट बिल व लेजर प्रविष्टियां हटा दी गईं! (${prunedInvs} डुप्लीकेट बिल, ${prunedLed} लेजर साफ)`
+          };
+        }
+      }
+
+      // Fallback POST
+      const ok = await postToAppsScript(
+        webhookUrl,
+        { action: 'CLEAN_DUPLICATES', sheetId: extractSheetId(sheetDocumentUrl), timestamp: Date.now() },
+        15000
+      );
+      if (ok) {
+        return {
+          success: true,
+          message: '✅ Google Sheet में डुप्लीकेट हटाने का अनुरोध भेज दिया गया है।'
+        };
+      }
+
+      return {
+        success: true,
+        message: `✅ स्थानीय डेटाबेस से ${prunedInvs} डुप्लीकेट बिल हटा दिए गए।`
+      };
+    } catch (err: any) {
+      console.error('cleanDuplicatesInGoogleSheets error:', err);
+      return {
+        success: false,
+        message: err?.message || 'डुप्लीकेट हटाने में त्रुटि आई'
+      };
+    }
+  });
+}
+
+/**
  * 4. FULL SYNC: Overwrite Google Sheet with full local catalog & data
  */
 export function syncFullDatabaseToGoogleSheets(
@@ -1687,6 +2270,7 @@ export function syncFullDatabaseToGoogleSheets(
       const allItems = await db.items.toArray();
       const allVendors = await db.vendors.toArray();
       const allVendorLedgers = await db.vendorLedger.toArray();
+      const allCategories = await getAllCategoriesForSync();
 
       const payload = {
         action: 'SYNC_FULL',
@@ -1697,6 +2281,7 @@ export function syncFullDatabaseToGoogleSheets(
         items: allItems,
         vendors: allVendors,
         vendorLedgers: sanitizeVendorLedgersForSync(allVendorLedgers),
+        categories: allCategories,
         timestamp: Date.now()
       };
 
@@ -1852,3 +2437,60 @@ export function deleteVendorFromGoogleSheets(
     vendors: await db.vendors.toArray()
   }));
 }
+
+/**
+ * 10. SYNC CATEGORIES: Push current categories to Google Sheets
+ */
+export async function syncCategoriesToGoogleSheets(
+  webhookUrl?: string,
+  sheetDocumentUrl?: string
+): Promise<boolean> {
+  if (!webhookUrl) return false;
+  const check = validateWebhookUrl(webhookUrl);
+  if (!check.valid) return false;
+  try {
+    const categories = await getAllCategoriesForSync();
+    return await postToAppsScript(
+      webhookUrl,
+      {
+        action: 'SYNC_PENDING',
+        sheetId: extractSheetId(sheetDocumentUrl),
+        categories,
+        timestamp: Date.now()
+      },
+      8000
+    );
+  } catch (err) {
+    console.error('syncCategoriesToGoogleSheets error:', err);
+    return false;
+  }
+}
+
+/**
+ * 11. DELETE CATEGORY: Remove category from Google Sheets immediately
+ */
+export async function deleteCategoryFromGoogleSheets(
+  webhookUrl: string | undefined,
+  categoryId: string,
+  sheetDocumentUrl?: string
+): Promise<boolean> {
+  if (!webhookUrl) return false;
+  const check = validateWebhookUrl(webhookUrl);
+  if (!check.valid) return false;
+  try {
+    return await postToAppsScript(
+      webhookUrl,
+      {
+        action: 'DELETE_CATEGORY',
+        categoryId,
+        sheetId: extractSheetId(sheetDocumentUrl),
+        timestamp: Date.now()
+      },
+      8000
+    );
+  } catch (err) {
+    console.error('deleteCategoryFromGoogleSheets error:', err);
+    return false;
+  }
+}
+

@@ -47,6 +47,7 @@ export const ReceivePaymentModal: React.FC<ReceivePaymentModalProps> = ({
   const [paymentMode, setPaymentMode] = useState<'CASH' | 'UPI'>('CASH');
   const [notes, setNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [showAddCustomerModal, setShowAddCustomerModal] = useState(false);
 
   // Initialize or update selected customer when prop changes
@@ -107,6 +108,8 @@ export const ReceivePaymentModal: React.FC<ReceivePaymentModalProps> = ({
 
   const handleReceivePayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || isSubmitting) return;
+
     if (!selectedCustomer || !selectedCustomer.id) {
       alert('कृपया पहले ग्राहक का चयन करें');
       return;
@@ -117,6 +120,7 @@ export const ReceivePaymentModal: React.FC<ReceivePaymentModalProps> = ({
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
       const updatedBalance = currentBalance - numAmount;
@@ -161,6 +165,7 @@ export const ReceivePaymentModal: React.FC<ReceivePaymentModalProps> = ({
       console.error('Failed to log payment:', err);
       alert('भुगतान दर्ज करने में त्रुटि हुई');
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };

@@ -25,7 +25,7 @@ import { db } from '../../db';
 
 export const SettingsScreen: React.FC = () => {
   const { language, t } = useLanguage();
-  const { settings, updateSettings, isSyncing, syncNow, syncFullNow, forceResetFromCloud, createSheetTemplate } = useSettings();
+  const { settings, updateSettings, isSyncing, syncNow, syncFullNow, forceResetFromCloud, createSheetTemplate, cleanDuplicatesNow } = useSettings();
 
   const [formData, setFormData] = useState({ ...settings });
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -85,6 +85,18 @@ export const SettingsScreen: React.FC = () => {
       setTimeout(() => setSyncStatusMsg(null), 6000);
     } catch (err: any) {
       setSyncStatusMsg('त्रुटि: ' + (err?.message || 'डेटा भेजने में विफल'));
+      setTimeout(() => setSyncStatusMsg(null), 6000);
+    }
+  };
+
+  const handleCleanDuplicates = async () => {
+    setSyncStatusMsg(null);
+    try {
+      const msg = await cleanDuplicatesNow();
+      setSyncStatusMsg(msg);
+      setTimeout(() => setSyncStatusMsg(null), 6000);
+    } catch (err: any) {
+      setSyncStatusMsg('त्रुटि: ' + (err?.message || 'डुप्लीकेट हटाने में विफल'));
       setTimeout(() => setSyncStatusMsg(null), 6000);
     }
   };
@@ -495,6 +507,16 @@ export const SettingsScreen: React.FC = () => {
                 className="flex-1 sm:flex-none px-4 py-2.5 bg-amber-500 hover:bg-amber-600 active:scale-95 disabled:opacity-50 text-slate-950 text-xs font-black rounded-xl shadow flex items-center justify-center gap-1.5 transition-all cursor-pointer"
               >
                 <span>⚡ सभी डिवाइस एक समान करें (Force Cloud Sync)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCleanDuplicates}
+                disabled={isSyncing}
+                title="Google Sheet और इस ऐप से डुप्लीकेट बिल व लेजर प्रविष्टियां हटाएं"
+                className="flex-1 sm:flex-none px-4 py-2.5 bg-rose-700 hover:bg-rose-800 active:scale-95 disabled:opacity-50 text-white text-xs font-black rounded-xl shadow flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+              >
+                <span>🧹 डुप्लीकेट हटाएं (Clean Duplicates)</span>
               </button>
             </div>
           </div>
