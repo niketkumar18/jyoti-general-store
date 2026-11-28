@@ -400,4 +400,35 @@ test('GOOGLE_APPS_SCRIPT_TEMPLATE writes VendorLedger, prevents duplicates, and 
   const cleanRes = JSON.parse(gas.doGet({ parameter: { action: 'CLEAN_DUPLICATES' } }).getContent());
   assert.equal(cleanRes.status, 'success');
   assert.equal(sheets.get('Invoices')!.length, 3);
+
+  // 6. Test Categories and Settings sync via GOOGLE_APPS_SCRIPT_TEMPLATE
+  const catAndSettingsPayload = {
+    action: 'SYNC_PENDING',
+    categories: [
+      { id: 'cat_puja_path_5727', nameHi: 'पूजा पाठ', nameEn: 'Puja Path', isDefault: false },
+      { id: 'dal_pulses', nameHi: 'दाल व दलहन', nameEn: 'Dal & Pulses', isDefault: true }
+    ],
+    settings: {
+      shopName: 'M/S JYOTI GENERAL STORE',
+      shopNameHi: 'ज्योति जनरल स्टोर',
+      mobile: '8050832752',
+      upiId: '8050832752@ybl'
+    }
+  };
+  gas.doPost({ postData: { contents: JSON.stringify(catAndSettingsPayload) } });
+
+  // Verify Categories and Settings tabs were created and populated
+  assert.ok(sheets.has('Categories'), 'Categories sheet should exist');
+  assert.ok(sheets.has('Settings'), 'Settings sheet should exist');
+  assert.equal(sheets.get('Categories')!.length, 3); // header + 2 categories
+  assert.ok(sheets.get('Settings')!.length >= 5); // header + 4 settings
+
+  // Verify doGet PULL returns categories and settings
+  const pullWithCatsAndSettings = JSON.parse(gas.doGet({ parameter: { action: 'PULL' } }).getContent());
+  assert.equal(pullWithCatsAndSettings.status, 'success');
+  assert.equal(pullWithCatsAndSettings.categories.length, 2);
+  assert.equal(pullWithCatsAndSettings.categories[0].id, 'cat_puja_path_5727');
+  assert.equal(pullWithCatsAndSettings.settings.mobile, '8050832752');
+  assert.equal(pullWithCatsAndSettings.settings.upiId, '8050832752@ybl');
+  assert.equal(pullWithCatsAndSettings.settings.shopName, 'M/S JYOTI GENERAL STORE');
 });

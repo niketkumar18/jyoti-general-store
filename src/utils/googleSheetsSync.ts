@@ -1,5 +1,6 @@
 import { db } from '../db';
 import type { Invoice, Customer, InventoryItem, LedgerEntry, Vendor, VendorLedgerEntry, ShopSettings, UnitType, InvoiceItem, ProductCategory } from '../types';
+import { initialSettings } from '../db/seedData';
 import { DEFAULT_CATEGORIES, createCategorySlug } from './categories';
 import {
   createSyncSerializer,
@@ -8,6 +9,17 @@ import {
   reconcileCustomers,
   matchesVendorLedgerEntry
 } from './syncReconcile';
+
+export const KNOWN_CATEGORY_LABELS: Record<string, { nameHi: string; nameEn: string }> = {
+  cat_puja_path_5727: { nameHi: 'पूजा पाठ', nameEn: 'Puja Path' },
+  cat_colddrink_2746: { nameHi: 'कोल्ड ड्रिंक', nameEn: 'Cold Drink' },
+  cat_nasha_0070: { nameHi: 'पान मसाला व सिगरेट', nameEn: 'Paan Masala & Cigarette' },
+  cat_electric_7250: { nameHi: 'इलेक्ट्रिक सामान', nameEn: 'Electricals' },
+  cat_redy_to_eat_2168: { nameHi: 'रेडी टू ईट / नमकीन', nameEn: 'Ready To Eat & Namkeen' },
+  cat_choklet_3468: { nameHi: 'चॉकलेट व टॉफी', nameEn: 'Chocolates & Toffees' },
+  cat_fesan_gift_7291: { nameHi: 'फैशन व गिफ्ट', nameEn: 'Fashion & Gifts' },
+  cat_biskit_3519: { nameHi: 'बिस्कुट', nameEn: 'Biscuits' }
+};
 
 export interface SyncResult {
   success: boolean;
@@ -147,7 +159,8 @@ var TEMPLATE_TABS = [
   { name: 'Inventory', headers: ['सामान का नाम (हिंदी)', 'सामान का नाम (English)', 'श्रेणी', 'इकाई', 'बिक्री दर (₹)', 'खरीद दर (₹)', 'स्टॉक मात्रा', 'न्यूनतम स्टॉक चेतावनी', 'बारकोड', 'थोक सीमा', 'थोक दर (₹)', 'उपहार (मुफ्त)'] },
   { name: 'Vendors', headers: ['सप्लायर का नाम', 'फर्म / एजेंसी का नाम', 'मोबाइल नंबर', 'श्रेणी', 'बकाया देना (₹)', 'कुल खरीद (₹)', 'कुल भुगतान (₹)', 'पता / विवरण'] },
   { name: 'VendorLedger', headers: ['तारीख व समय', 'सप्लायर का नाम', 'लेनदेन प्रकार', 'कुल राशि (₹)', 'भुगतान (₹)', 'बाकी (₹)', 'बिल सं.', 'सामान विवरण', 'शेष बकाया (₹)'] },
-  { name: 'Categories', headers: ['आईडी (ID)', 'श्रेणी नाम (हिंदी)', 'Category Name (English)', 'डिफ़ॉल्ट श्रेणी'] }
+  { name: 'Categories', headers: ['आईडी (ID)', 'श्रेणी नाम (हिंदी)', 'Category Name (English)', 'डिफ़ॉल्ट श्रेणी'] },
+  { name: 'Settings', headers: ['सेटिंग कुंजी (Key)', 'मान (Value)', 'विवरण (Description)'] }
 ];
 
 function ensureTemplateSheets(ss) {
@@ -170,7 +183,7 @@ function ensureTemplateSheets(ss) {
       var homeRows = [
         ['🏪 DEN किराना POS एवं डिजिटल खाता बही (2-Way Live Sync Active)', ''],
         ['', ''],
-        ['📌 आपकी दुकान का सारा रिकॉर्ड नीचे दिए गए 7 अलग-अलग टैब्स (Tabs) में सुरक्षित है:', ''],
+        ['📌 आपकी दुकान का सारा रिकॉर्ड नीचे दिए गए 8 अलग-अलग टैब्स (Tabs) में सुरक्षित है:', ''],
         ['1. 🧾 Invoices टैब:', 'दुकान के सभी बिक्री बिल, छूट, नकद व उधार राशि'],
         ['2. 📒 Ledger टैब:', 'तारीख अनुसार ग्राहक उधारी (Debit) एवं जमा (Credit) का पूरा हिसाब'],
         ['3. 👥 Customers टैब:', 'ग्राहकों के नाम, फोन, उधारी सीमा व वर्तमान कुल बकाया'],
@@ -178,6 +191,7 @@ function ensureTemplateSheets(ss) {
         ['5. 🏭 Vendors टैब:', 'थोक सप्लायर, डीलर, फर्म नाम और उनका बकाया हिसाब'],
         ['6. 🚚 VendorLedger टैब:', 'सप्लायर खरीद इनवर्ड बिल व भुगतान बहीखाता'],
         ['7. 🏷️ Categories टैब:', 'दुकान के सामान की सभी श्रेणियां (Custom Categories)'],
+        ['8. ⚙️ Settings टैब:', 'दुकान की सेटिंग्स, मोबाइल नंबर, UPI ID एवं पता'],
         ['', ''],
         ['👉 मोबाइल, लैपटॉप या टैबलेट — सभी डिवाइस इसी गूगल शीट से 100% सिंक रहते हैं।', ''],
         ['अंतिम सिंक समय:', new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })]
@@ -495,6 +509,20 @@ function doGet(e) {
       }
     }
 
+    // 8. Read Settings
+    var settingsObj = {};
+    var sheetSet = ss.getSheetByName('Settings');
+    if (sheetSet && sheetSet.getLastRow() > 1) {
+      var dataSet = sheetSet.getRange(2, 1, sheetSet.getLastRow() - 1, 2).getValues();
+      for (var si = 0; si < dataSet.length; si++) {
+        var sk = String(dataSet[si][0] || '').trim();
+        var sv = String(dataSet[si][1] || '').trim();
+        if (sk) {
+          settingsObj[sk] = sv;
+        }
+      }
+    }
+
     return ContentService.createTextOutput(JSON.stringify({
       status: 'success',
       sheetUrl: ss.getUrl(),
@@ -505,6 +533,7 @@ function doGet(e) {
       vendors: vendors,
       vendorLedgers: cleanVL,
       categories: categories,
+      settings: settingsObj,
       timestamp: Date.now()
     })).setMimeType(ContentService.MimeType.JSON);
   }
@@ -816,6 +845,53 @@ function doPost(e) {
       }
       if (newCatRows.length > 0) {
         sheetCategories.getRange(sheetCategories.getLastRow() + 1, 1, newCatRows.length, 4).setValues(newCatRows);
+      }
+      SpreadsheetApp.flush();
+    }
+
+    // 8c. WRITE SETTINGS
+    if (payload.settings && typeof payload.settings === 'object') {
+      var sheetSettings = getOrCreateSheet(ss, 'Settings', ['सेटिंग कुंजी (Key)', 'मान (Value)', 'विवरण (Description)']);
+      var settingKeys = [
+        ['shopName', 'दुकान का नाम (English)'],
+        ['shopNameHi', 'दुकान का नाम (हिंदी)'],
+        ['ownerName', 'मालिक का नाम'],
+        ['mobile', 'मोबाइल नंबर'],
+        ['email', 'ईमेल पता'],
+        ['upiId', 'UPI ID / VPA'],
+        ['address', 'दुकान का पता'],
+        ['placeOfSupply', 'सप्लाई का राज्य'],
+        ['gstin', 'GSTIN'],
+        ['tagline', 'टैगलाइन / विवरण'],
+        ['thermalPaperWidth', 'प्रिंटर पेपर साइज़ (58mm/80mm)'],
+        ['defaultCreditLimit', 'डिफ़ॉल्ट उधार सीमा (₹)']
+      ];
+      var lastRowSet = sheetSettings.getLastRow();
+      var existingSetMap = {};
+      if (lastRowSet > 1) {
+        var existingSetData = sheetSettings.getRange(2, 1, lastRowSet - 1, 1).getValues();
+        for (var sxi = 0; sxi < existingSetData.length; sxi++) {
+          var sk = String(existingSetData[sxi][0] || '').trim();
+          if (sk) existingSetMap[sk] = sxi + 2;
+        }
+      }
+      var newSetRows = [];
+      for (var ski = 0; ski < settingKeys.length; ski++) {
+        var k = settingKeys[ski][0];
+        var desc = settingKeys[ski][1];
+        if (payload.settings[k] !== undefined && payload.settings[k] !== null && String(payload.settings[k]).trim() !== '') {
+          var valStr = String(payload.settings[k]).trim();
+          var setRow = [k, valStr, desc];
+          if (existingSetMap[k] && existingSetMap[k] > 1) {
+            sheetSettings.getRange(existingSetMap[k], 1, 1, 3).setValues([setRow]);
+          } else if (!existingSetMap[k]) {
+            newSetRows.push(setRow);
+            existingSetMap[k] = -1;
+          }
+        }
+      }
+      if (newSetRows.length > 0) {
+        sheetSettings.getRange(sheetSettings.getLastRow() + 1, 1, newSetRows.length, 3).setValues(newSetRows);
       }
       SpreadsheetApp.flush();
     }
@@ -1148,6 +1224,9 @@ async function pushPendingInternal(
     }
     uniqueUnsyncedVendorLedgers.reverse();
 
+    const settingsRec = await db.settings.get('shop_settings');
+    const currentSettings: ShopSettings = settingsRec?.value || initialSettings;
+
     const payload = {
       action: 'SYNC_PENDING',
       sheetId: extractSheetId(sheetDocumentUrl),
@@ -1158,6 +1237,7 @@ async function pushPendingInternal(
       customers: allCustomers,
       vendors: allVendors,
       categories: allCategories,
+      settings: currentSettings,
       timestamp: Date.now()
     };
 
@@ -1899,27 +1979,102 @@ async function pullInternal(
       }
     }
 
-    // 8. Sync Categories from Cloud into local custom_categories
+    // 8. Sync Categories from Cloud into local custom_categories + Auto-discover from Items
+    const defaultCatIds = new Set(DEFAULT_CATEGORIES.map(c => c.id));
+    const currentCatRec = await db.settings.get('custom_categories');
+    const existingList: ProductCategory[] = currentCatRec?.value || [];
+    const catMap = new Map<string, ProductCategory>();
+    for (const ec of existingList) {
+      if (ec && ec.id) catMap.set(ec.id, ec);
+    }
+
     if (Array.isArray(data.categories)) {
-      const defaultIds = new Set(DEFAULT_CATEGORIES.map(c => c.id));
-      const customFromCloud: ProductCategory[] = [];
       for (const cat of data.categories) {
         const id = String(cat.id || '').trim();
         const nameHi = String(cat.nameHi || '').trim();
         const nameEn = String(cat.nameEn || '').trim();
         if (!id && !nameHi) continue;
-        if (defaultIds.has(id)) continue;
-        customFromCloud.push({
-          id: id || createCategorySlug(nameHi),
+        if (defaultCatIds.has(id)) continue;
+        const catId = id || createCategorySlug(nameHi);
+        catMap.set(catId, {
+          id: catId,
           nameHi: nameHi || nameEn,
           nameEn: nameEn || nameHi,
           isDefault: false
         });
       }
-      if (customFromCloud.length > 0 || data.categories.length > 0) {
+    }
+
+    // Auto-discover custom categories from cloud items (works even if Categories tab hasn't synced yet)
+    if (Array.isArray(data.items)) {
+      for (const item of data.items) {
+        const catId = String(item.category || '').trim();
+        if (catId && !defaultCatIds.has(catId) && !catMap.has(catId)) {
+          const known = KNOWN_CATEGORY_LABELS[catId];
+          if (known) {
+            catMap.set(catId, {
+              id: catId,
+              nameHi: known.nameHi,
+              nameEn: known.nameEn,
+              isDefault: false
+            });
+          } else if (catId.startsWith('cat_')) {
+            const raw = catId.replace(/^cat_/, '').replace(/_\d+$/, '').replace(/_/g, ' ');
+            const label = raw.charAt(0).toUpperCase() + raw.slice(1);
+            catMap.set(catId, {
+              id: catId,
+              nameHi: label,
+              nameEn: label,
+              isDefault: false
+            });
+          }
+        }
+      }
+    }
+
+    const mergedCategories = Array.from(catMap.values());
+    if (mergedCategories.length > 0 || (Array.isArray(data.categories) && data.categories.length === 0)) {
+      await db.settings.put({
+        key: 'custom_categories',
+        value: mergedCategories
+      });
+    }
+
+    // 9. Sync Settings from Cloud into local shop_settings
+    if (data.settings && typeof data.settings === 'object') {
+      const currentRec = await db.settings.get('shop_settings');
+      const currentSettings: ShopSettings = currentRec?.value || initialSettings;
+      const cloudSettings = data.settings;
+      let settingsChanged = false;
+      const updatedSettings = { ...currentSettings };
+
+      const stringFields: (keyof ShopSettings)[] = [
+        'shopName', 'shopNameHi', 'ownerName', 'mobile', 'email',
+        'address', 'placeOfSupply', 'gstin', 'upiId', 'tagline', 'thermalPaperWidth'
+      ];
+
+      for (const field of stringFields) {
+        if (cloudSettings[field] && typeof cloudSettings[field] === 'string' && cloudSettings[field].trim()) {
+          const cloudVal = cloudSettings[field].trim();
+          if (updatedSettings[field] !== cloudVal) {
+            (updatedSettings as any)[field] = cloudVal;
+            settingsChanged = true;
+          }
+        }
+      }
+
+      if (cloudSettings.defaultCreditLimit) {
+        const limitNum = Number(cloudSettings.defaultCreditLimit);
+        if (!isNaN(limitNum) && limitNum > 0 && updatedSettings.defaultCreditLimit !== limitNum) {
+          updatedSettings.defaultCreditLimit = limitNum;
+          settingsChanged = true;
+        }
+      }
+
+      if (settingsChanged) {
         await db.settings.put({
-          key: 'custom_categories',
-          value: customFromCloud
+          key: 'shop_settings',
+          value: updatedSettings
         });
       }
     }
@@ -2271,6 +2426,8 @@ export function syncFullDatabaseToGoogleSheets(
       const allVendors = await db.vendors.toArray();
       const allVendorLedgers = await db.vendorLedger.toArray();
       const allCategories = await getAllCategoriesForSync();
+      const settingsRec = await db.settings.get('shop_settings');
+      const currentSettings: ShopSettings = settingsRec?.value || initialSettings;
 
       const payload = {
         action: 'SYNC_FULL',
@@ -2282,6 +2439,7 @@ export function syncFullDatabaseToGoogleSheets(
         vendors: allVendors,
         vendorLedgers: sanitizeVendorLedgersForSync(allVendorLedgers),
         categories: allCategories,
+        settings: currentSettings,
         timestamp: Date.now()
       };
 
@@ -2490,6 +2648,36 @@ export async function deleteCategoryFromGoogleSheets(
     );
   } catch (err) {
     console.error('deleteCategoryFromGoogleSheets error:', err);
+    return false;
+  }
+}
+
+/**
+ * 12. SYNC SETTINGS: Push shop profile and settings to Google Sheets
+ */
+export async function syncSettingsToGoogleSheets(
+  webhookUrl?: string,
+  settingsToPush?: Partial<ShopSettings>,
+  sheetDocumentUrl?: string
+): Promise<boolean> {
+  if (!webhookUrl) return false;
+  const check = validateWebhookUrl(webhookUrl);
+  if (!check.valid) return false;
+  try {
+    const settingsRec = await db.settings.get('shop_settings');
+    const settings = settingsToPush || settingsRec?.value || initialSettings;
+    return await postToAppsScript(
+      webhookUrl,
+      {
+        action: 'SYNC_SETTINGS',
+        sheetId: extractSheetId(sheetDocumentUrl),
+        settings,
+        timestamp: Date.now()
+      },
+      8000
+    );
+  } catch (err) {
+    console.error('syncSettingsToGoogleSheets error:', err);
     return false;
   }
 }

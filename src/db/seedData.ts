@@ -1,14 +1,15 @@
 import { db } from './index';
 import type { InventoryItem, Customer, ShopSettings, Vendor } from '../types';
 
-export const DEFAULT_GOOGLE_SHEETS_URL =
-  'https://script.google.com/macros/s/AKfycby_s5N-5quHZNzSzEn5xu25ZHiuBBGNBPrvVIy10J5FgSThUbtaQ3At_-vnfCcrIneJ/exec';
+export const TARGET_GOOGLE_SHEETS_SCRIPT_URL =
+  'https://script.google.com/macros/s/AKfycbzVGTSQ5uPzPnaa3eoXMDE7xKbJLMBADS5gn9wZY3MtmM0QprLSfGxXGzZifxlUavgd/exec';
+export const DEFAULT_GOOGLE_SHEETS_URL = TARGET_GOOGLE_SHEETS_SCRIPT_URL;
 
 export const TARGET_GOOGLE_SHEET_DOCUMENT_URL =
   'https://docs.google.com/spreadsheets/d/1_RZUvzdgP4TUIVl0M0DyUTyyIgjkSmQ_nhlvgm781N0/edit?gid=1510877048#gid=1510877048';
 export const DEFAULT_GOOGLE_SHEET_DOCUMENT_URL = TARGET_GOOGLE_SHEET_DOCUMENT_URL;
 
-export const LEGACY_SCRIPT_IDS = ['AKfycbzPkVZvXdW3', 'AKfycbw4sp2mUWde'];
+export const LEGACY_SCRIPT_IDS = ['AKfycbzPkVZvXdW3', 'AKfycbw4sp2mUWde', 'AKfycby_s5N-5quHZNzSzEn5xu25ZHiuBBGNBPrvVIy10J5FgSThUbtaQ3At_-vnfCcrIneJ'];
 
 export const initialSettings: ShopSettings = {
   shopName: 'M/S JYOTI GENERAL STORE',
@@ -26,7 +27,7 @@ export const initialSettings: ShopSettings = {
   thermalPaperWidth: '80mm',
   enableSound: true,
   autoSync: true,
-  googleSheetsUrl: DEFAULT_GOOGLE_SHEETS_URL,
+  googleSheetsUrl: TARGET_GOOGLE_SHEETS_SCRIPT_URL,
   googleSheetDocumentUrl: TARGET_GOOGLE_SHEET_DOCUMENT_URL
 };
 
@@ -85,7 +86,14 @@ export async function initializeDatabaseIfEmpty() {
   const current = settingsRecord.value as ShopSettings;
   let dirty = false;
 
-  // Ensure default values are populated if missing
+  // Ensure default values are populated if missing or if pointing to legacy/wrong endpoints
+  if (
+    !current.googleSheetsUrl ||
+    !current.googleSheetsUrl.includes('AKfycbzVGTSQ5uPzPnaa3eoXMDE7xKbJLMBADS5gn9wZY3MtmM0QprLSfGxXGzZifxlUavgd')
+  ) {
+    current.googleSheetsUrl = TARGET_GOOGLE_SHEETS_SCRIPT_URL;
+    dirty = true;
+  }
   if (!current.googleSheetDocumentUrl || !current.googleSheetDocumentUrl.includes('1_RZUvzdgP4TUIVl0M0DyUTyyIgjkSmQ_nhlvgm781N0')) {
     current.googleSheetDocumentUrl = TARGET_GOOGLE_SHEET_DOCUMENT_URL;
     dirty = true;

@@ -1,8 +1,8 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import type { ShopSettings } from '../types';
-import { initialSettings, initializeDatabaseIfEmpty, DEFAULT_GOOGLE_SHEETS_URL, DEFAULT_GOOGLE_SHEET_DOCUMENT_URL, TARGET_GOOGLE_SHEET_DOCUMENT_URL, LEGACY_SCRIPT_IDS } from '../db/seedData';
+import { initialSettings, initializeDatabaseIfEmpty, DEFAULT_GOOGLE_SHEETS_URL, DEFAULT_GOOGLE_SHEET_DOCUMENT_URL, TARGET_GOOGLE_SHEET_DOCUMENT_URL, TARGET_GOOGLE_SHEETS_SCRIPT_URL, LEGACY_SCRIPT_IDS } from '../db/seedData';
 import { db } from '../db';
-import { syncTwoWay, syncPendingToGoogleSheets, syncFullDatabaseToGoogleSheets, forceCloudResetFromGoogleSheets, setupGoogleSheetTemplate, cleanDuplicatesInGoogleSheets } from '../utils/googleSheetsSync';
+import { syncTwoWay, syncPendingToGoogleSheets, syncFullDatabaseToGoogleSheets, forceCloudResetFromGoogleSheets, setupGoogleSheetTemplate, cleanDuplicatesInGoogleSheets, syncSettingsToGoogleSheets, syncCategoriesToGoogleSheets } from '../utils/googleSheetsSync';
 
 interface SettingsContextType {
   settings: ShopSettings;
@@ -38,13 +38,13 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     inFlightSyncRef.current = syncTwoWay(url, sheetDocUrl)
       .then(async (res) => {
         if (res && res.success) {
+          const freshRec = await db.settings.get('shop_settings');
+          const freshSettings: ShopSettings = freshRec?.value || settingsRef.current;
           const patch: Partial<ShopSettings> = { lastSyncedAt: Date.now() };
-          setSettings((prev) => {
-            const next = { ...prev, ...patch };
-            settingsRef.current = next;
-            return next;
-          });
-          await db.settings.put({ key: 'shop_settings', value: settingsRef.current });
+          const next = { ...freshSettings, ...patch };
+          setSettings(next);
+          settingsRef.current = next;
+          await db.settings.put({ key: 'shop_settings', value: next });
         }
         return res;
       })
@@ -93,8 +93,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
 
       // Ensure active Google Apps Script Web App URL is set (migrate away from legacy hardcoded URLs)
-      if (!effective.googleSheetsUrl || LEGACY_SCRIPT_IDS.some(id => effective.googleSheetsUrl?.includes(id))) {
-        effective.googleSheetsUrl = DEFAULT_GOOGLE_SHEETS_URL;
+      if (!effective.googleSheetsUrl || !effective.googleSheetsUrl.includes('AKfycbzVGTSQ5uPzPnaa3eoXMDE7xKbJLMBADS5gn9wZY3MtmM0QprLSfGxXGzZifxlUavgd')) {
+        effective.googleSheetsUrl = TARGET_GOOGLE_SHEETS_SCRIPT_URL;
         settingsDirty = true;
       }
 
@@ -177,8 +177,9 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setSettings(updated);
     settingsRef.current = updated;
     await db.settings.put({ key: 'shop_settings', value: updated });
-    // Trigger immediate silent sync if URL or sheet changed
-    if (updated.googleSheetsUrl && updated.googleSheetDocumentUrl && navigator.onLine) {
+    // Immediately persist settings to Google Sheets in background and trigger 2-way sync
+    if (updated.googleSheetsUrl && navigator.onLine) {
+      syncSettingsToGoogleSheets(updated.googleSheetsUrl, updated, updated.googleSheetDocumentUrl).catch(() => {});
       triggerSilentTwoWaySync(updated.googleSheetsUrl, updated.googleSheetDocumentUrl);
     }
   };

@@ -20,9 +20,9 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
-import { GOOGLE_APPS_SCRIPT_TEMPLATE } from '../../utils/googleSheetsSync';
+import { GOOGLE_APPS_SCRIPT_TEMPLATE, syncCategoriesToGoogleSheets, syncSettingsToGoogleSheets } from '../../utils/googleSheetsSync';
 import { db } from '../../db';
-import { initialSettings, TARGET_GOOGLE_SHEET_DOCUMENT_URL } from '../../db/seedData';
+import { initialSettings, TARGET_GOOGLE_SHEET_DOCUMENT_URL, TARGET_GOOGLE_SHEETS_SCRIPT_URL } from '../../db/seedData';
 
 export const SettingsScreen: React.FC = () => {
   const { language, t } = useLanguage();
@@ -32,6 +32,7 @@ export const SettingsScreen: React.FC = () => {
   const [formData, setFormData] = useState<typeof settings>({
     ...initialSettings,
     ...settings,
+    googleSheetsUrl: settings.googleSheetsUrl || TARGET_GOOGLE_SHEETS_SCRIPT_URL,
     googleSheetDocumentUrl: settings.googleSheetDocumentUrl || TARGET_GOOGLE_SHEET_DOCUMENT_URL
   });
   const [isSaving, setIsSaving] = useState(false);
@@ -134,11 +135,17 @@ export const SettingsScreen: React.FC = () => {
     try {
       const toSave = {
         ...formData,
+        googleSheetsUrl: formData.googleSheetsUrl?.trim() || TARGET_GOOGLE_SHEETS_SCRIPT_URL,
         googleSheetDocumentUrl: formData.googleSheetDocumentUrl?.trim() || TARGET_GOOGLE_SHEET_DOCUMENT_URL
       };
       await updateSettings(toSave);
       isDirtyRef.current = false;
       setFormData(toSave);
+      // Immediately sync categories and settings to Google Sheets in background
+      if (toSave.googleSheetsUrl) {
+        syncSettingsToGoogleSheets(toSave.googleSheetsUrl, toSave, toSave.googleSheetDocumentUrl).catch(() => {});
+        syncCategoriesToGoogleSheets(toSave.googleSheetsUrl, toSave.googleSheetDocumentUrl).catch(() => {});
+      }
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 5000);
     } catch (err: any) {
