@@ -106,6 +106,47 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
     return map;
   }, [customerInvoices]);
 
+  // Deduplicate ledger entries (by billId, invoiceNumber, or customer+amount+description)
+  // Ensures customer view khata NEVER shows multiple entries for one bill!
+  const uniqueLedgerEntries = useMemo(() => {
+    const seen = new Set<string>();
+    const result: LedgerEntry[] = [];
+    for (const entry of ledgerEntries) {
+      const invNum = entry.invoiceNumber?.trim() || '';
+      const matchInv = !invNum && entry.description ? entry.description.match(/बिल\s*#?([A-Za-z0-9\/\-_]+)/) : null;
+      const effectiveInvNum = invNum || (matchInv ? matchInv[1].trim() : '');
+
+      let key = '';
+      if (effectiveInvNum && entry.type === 'DEBIT') {
+        key = `inv_${effectiveInvNum}`;
+      } else if (entry.billId && entry.type === 'DEBIT') {
+        key = `bill_${entry.billId}`;
+      } else {
+        key = `${entry.type}_${entry.amount}_${entry.paymentMode || ''}_${(entry.description || '').trim()}`;
+      }
+
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(entry);
+      }
+    }
+    return result;
+  }, [ledgerEntries]);
+
+  // Deduplicate customer invoices by invoiceNumber
+  const uniqueInvoices = useMemo(() => {
+    const seen = new Set<string>();
+    const result: Invoice[] = [];
+    for (const inv of customerInvoices) {
+      const num = inv.invoiceNumber ? inv.invoiceNumber.trim() : `id_${inv.id}`;
+      if (!seen.has(num)) {
+        seen.add(num);
+        result.push(inv);
+      }
+    }
+    return result;
+  }, [customerInvoices]);
+
   if (!isOpen || !currentCustomer) return null;
 
   const handleSendReminder = () => {
@@ -266,7 +307,7 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
               <FileText className="w-3.5 h-3.5 text-emerald-700" />
               <span>खाता बही (उधार/जमा)</span>
               <span className="bg-emerald-700 text-white text-[10px] px-1.5 py-0.2 rounded-full">
-                {ledgerEntries.length}
+                {uniqueLedgerEntries.length}
               </span>
             </button>
 
@@ -281,7 +322,7 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
               <Receipt className="w-3.5 h-3.5 text-emerald-700" />
               <span>दुकान के सभी बिल (Invoices)</span>
               <span className="bg-emerald-700 text-white text-[10px] px-1.5 py-0.2 rounded-full">
-                {customerInvoices.length}
+                {uniqueInvoices.length}
               </span>
             </button>
           </div>
@@ -306,8 +347,8 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {ledgerEntries.length > 0 ? (
-                    ledgerEntries.map((entry) => {
+                  {uniqueLedgerEntries.length > 0 ? (
+                    uniqueLedgerEntries.map((entry) => {
                       const isDebit = entry.type === 'DEBIT';
                       
                       // Look up items from entry or matched invoice
@@ -497,8 +538,8 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {customerInvoices.length > 0 ? (
-                    customerInvoices.map((inv) => (
+                  {uniqueInvoices.length > 0 ? (
+                    uniqueInvoices.map((inv) => (
                       <tr key={inv.id} className="hover:bg-slate-50 transition-colors">
                         <td className="p-2.5 sm:p-3 align-top whitespace-nowrap">
                           <div className="font-extrabold text-emerald-800 font-mono">

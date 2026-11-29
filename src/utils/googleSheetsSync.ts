@@ -1,6 +1,6 @@
 import { db } from '../db';
 import type { Invoice, Customer, InventoryItem, LedgerEntry, Vendor, VendorLedgerEntry, ShopSettings, UnitType, InvoiceItem, ProductCategory } from '../types';
-import { initialSettings } from '../db/seedData';
+import { initialSettings, isHistoricalPastInvoice } from '../db/seedData';
 import { DEFAULT_CATEGORIES, createCategorySlug } from './categories';
 import {
   createSyncSerializer,
@@ -46,6 +46,31 @@ export interface TwoWaySyncResult {
   updatedVendors?: number;
   sheetUrl?: string;
   message: string;
+}
+
+export async function getDeletedInvoiceNumbers(): Promise<Set<string>> {
+  try {
+    const record = await db.settings.get('deleted_invoice_numbers');
+    const arr: string[] = record?.value || [];
+    return new Set(arr.map(s => String(s).trim()));
+  } catch {
+    return new Set();
+  }
+}
+
+export async function recordDeletedInvoiceNumber(invoiceNumber: string): Promise<void> {
+  if (!invoiceNumber) return;
+  const num = invoiceNumber.trim();
+  try {
+    const record = await db.settings.get('deleted_invoice_numbers');
+    const arr: string[] = record?.value || [];
+    if (!arr.includes(num)) {
+      arr.push(num);
+      await db.settings.put({ key: 'deleted_invoice_numbers', value: arr });
+    }
+  } catch (err) {
+    console.error('Failed to record deleted invoice number:', err);
+  }
 }
 
 export function parseDateCell(val: any): number {
@@ -968,6 +993,34 @@ function doPost(e) {
       }
     }
 
+    // 11c. DELETE INVOICE ACTION
+    if (payload.action === 'DELETE_INVOICE' && payload.invoiceNumber) {
+      var sheetInvoicesDel = ss.getSheetByName('Invoices');
+      var sheetLedgerDel = ss.getSheetByName('Ledger');
+      var targetNumDel = String(payload.invoiceNumber).trim();
+      if (sheetInvoicesDel && sheetInvoicesDel.getLastRow() > 1) {
+        var invDataDel = sheetInvoicesDel.getRange(2, 2, sheetInvoicesDel.getLastRow() - 1, 1).getValues();
+        for (var di = invDataDel.length - 1; di >= 0; di--) {
+          if (String(invDataDel[di][0] || '').trim() === targetNumDel) {
+            sheetInvoicesDel.deleteRow(di + 2);
+          }
+        }
+      }
+      if (sheetLedgerDel && sheetLedgerDel.getLastRow() > 1) {
+        var ledDataDel = sheetLedgerDel.getRange(2, 6, sheetLedgerDel.getLastRow() - 1, 1).getValues();
+        for (var dl = ledDataDel.length - 1; dl >= 0; dl--) {
+          if (String(ledDataDel[dl][0] || '').trim() === targetNumDel) {
+            sheetLedgerDel.deleteRow(dl + 2);
+          }
+        }
+      }
+      SpreadsheetApp.flush();
+      return ContentService.createTextOutput(JSON.stringify({
+        status: 'success',
+        message: 'Invoice #' + targetNumDel + ' deleted from Google Sheet'
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
     // 12. CLEANUP DUPLICATES ACTION
     if (payload.action === 'DEDUPLICATE_ALL' || payload.action === 'CLEAN_DUPLICATES') {
       cleanupDuplicatesNow(ss);
@@ -1582,6 +1635,8 @@ async function pullInternal(
     }
 
     if (Array.isArray(data.invoices) && data.invoices.length > 0) {
+      const deletedInvoiceSet = await getDeletedInvoiceNumbers();
+
       // Deduplicate cloud invoices by invoiceNumber (keep latest)
       const cleanCloudInvoices: any[] = [];
       const cloudInvNums = new Set<string>();
@@ -1599,18 +1654,44 @@ async function pullInternal(
 
       for (const cloudInv of cleanCloudInvoices) {
         const invNum = String(cloudInv.invoiceNumber).trim();
-        const exists = allLocalInvoices.find(i => i.invoiceNumber === invNum);
+        const exists = allLocalInvoices.find(i => (i.invoiceNumber && i.invoiceNumber.trim() === invNum));
+
+        // 1. If invoice was deleted, do not re-add, and delete locally if still present
+        if (deletedInvoiceSet.has(invNum)) {
+          if (exists && exists.id) {
+            await db.invoices.delete(exists.id);
+          }
+          continue;
+        }
+
         const rawDate = cloudInv.dateStr || cloudInv.createdAt;
         const parsedCreatedAt = parseDateCell(rawDate);
         const isCloudFallbackDate = Boolean(data.timestamp && Math.abs(parsedCreatedAt - data.timestamp) < 10000);
-        const isPastInvoice = ['DEN-', 'MJ/SL/6', 'MJ/SL/70', 'MJ/SL/710', 'MJ/SL/711', 'MJ/SL/712', 'MJ/SL/713', 'MJ/SL/714', 'MJ/SL/715'].some(p => invNum.startsWith(p));
+        const isPastInvoice = isHistoricalPastInvoice(invNum);
         const safeCreatedAt = (isCloudFallbackDate && isPastInvoice)
           ? (exists?.createdAt || new Date(2026, 10, 27, 21, 0, 0).getTime())
-          : parsedCreatedAt;
+          : (isCloudFallbackDate && !exists ? new Date(2026, 10, 27, 21, 0, 0).getTime() : parsedCreatedAt);
 
-        // Resolve customerId for this invoice
+        // Auto-create customer if missing so all devices have identical customer records
         const cMob = cloudInv.customerMobile ? String(cloudInv.customerMobile).trim() : '';
         const cName = cloudInv.customerName ? String(cloudInv.customerName).trim().toLowerCase() : '';
+        if (cName && !customerMapByName.has(cName) && !cName.includes('walk-in') && !cName.includes('नकद')) {
+          const newCust: Omit<Customer, 'id'> = {
+            name: cloudInv.customerName.trim(),
+            mobile: cMob || '0000000000',
+            address: 'दुकान ग्राहक',
+            creditLimit: 2000,
+            currentBalance: Number(cloudInv.dueAmount) || 0,
+            riskLevel: 'safe',
+            createdAt: safeCreatedAt,
+            updatedAt: Date.now()
+          };
+          const newId = await db.customers.add(newCust as any);
+          const created = { ...newCust, id: newId as number };
+          customerMapByName.set(cName, created);
+          if (cMob && cMob !== '0000000000') customerMapByMobile.set(cMob, created);
+        }
+
         const matchedCust = (cMob && customerMapByMobile.get(cMob)) || (cName && customerMapByName.get(cName));
         const resolvedCustomerId = matchedCust?.id || cloudInv.customerId || undefined;
 
@@ -1739,13 +1820,40 @@ async function pullInternal(
       cleanLedgers.reverse();
 
       for (const cloudLed of cleanLedgers) {
+        const cleanInvNum = cloudLed.invoiceNumber ? String(cloudLed.invoiceNumber).trim() : '';
+
+        // Skip ledger entries for deleted invoices
+        if (cleanInvNum && deletedInvoiceSet.has(cleanInvNum)) {
+          continue;
+        }
+
         const parsedCreatedAt = parseDateCell(cloudLed.createdAt);
         const cName = cloudLed.customerName ? String(cloudLed.customerName).trim().toLowerCase() : '';
+
+        // Auto-create customer from ledger if missing so all devices stay in sync
+        if (cloudLed.customerName && cloudLed.customerName.trim() && !cloudLed.customerName.includes('Walk-in') && !cloudLed.customerName.includes('नकद')) {
+          const rawCName = cloudLed.customerName.trim();
+          if (!customerMapByName.has(cName)) {
+            const newCust: Omit<Customer, 'id'> = {
+              name: rawCName,
+              mobile: '0000000000',
+              address: 'दुकान ग्राहक',
+              creditLimit: 2000,
+              currentBalance: Number(cloudLed.runningBalance) || Number(cloudLed.amount) || 0,
+              riskLevel: 'safe',
+              createdAt: parsedCreatedAt,
+              updatedAt: Date.now()
+            };
+            const newId = await db.customers.add(newCust as any);
+            const created = { ...newCust, id: newId as number };
+            customerMapByName.set(cName, created);
+          }
+        }
+
         const matchedCust = cName ? customerMapByName.get(cName) : undefined;
         const resolvedCustomerId = matchedCust?.id || 0;
 
-        const cleanInvNum = cloudLed.invoiceNumber ? String(cloudLed.invoiceNumber).trim() : '';
-        const matchedInv = cleanInvNum ? allLocalInvoices.find(i => i.invoiceNumber === cleanInvNum) : undefined;
+        const matchedInv = cleanInvNum ? allLocalInvoices.find(i => (i.invoiceNumber && i.invoiceNumber.trim() === cleanInvNum)) : undefined;
         const billId = matchedInv?.id;
         const ledgerItems = matchedInv?.items && matchedInv.items.length > 0 
           ? matchedInv.items 
@@ -1753,10 +1861,10 @@ async function pullInternal(
         const ledgerItemsSummary = matchedInv?.itemsSummary || (ledgerItems ? ledgerItems.map(it => `${it.nameHi || it.nameEn} (${it.quantity} ${it.unit})`).join(', ') : '');
 
         const existing = allLocalLedgers.find((l) => 
-          l.customerName === cloudLed.customerName && 
+          (l.customerName?.trim().toLowerCase() === cName) && 
           l.type === cloudLed.type &&
           Number(l.amount) === Number(cloudLed.amount) &&
-          (cleanInvNum ? l.invoiceNumber === cleanInvNum : true)
+          (cleanInvNum ? (l.invoiceNumber?.trim() === cleanInvNum) : true)
         );
 
         if (!existing) {
@@ -2589,6 +2697,21 @@ export function syncVendorsToGoogleSheets(
   return postEntityAction(webhookUrl, sheetDocumentUrl, async () => ({
     action: 'SYNC_VENDORS',
     vendors: await db.vendors.toArray()
+  }));
+}
+
+/**
+ * 8b. DELETE INVOICE: Remove sales bill from Google Sheets immediately
+ */
+export function deleteInvoiceFromGoogleSheets(
+  webhookUrl: string | undefined,
+  invoiceNumber: string,
+  sheetDocumentUrl?: string
+): Promise<boolean> {
+  if (!invoiceNumber) return Promise.resolve(false);
+  return postEntityAction(webhookUrl, sheetDocumentUrl, async () => ({
+    action: 'DELETE_INVOICE',
+    invoiceNumber: invoiceNumber.trim()
   }));
 }
 

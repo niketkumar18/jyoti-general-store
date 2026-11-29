@@ -53,19 +53,31 @@ export async function purgeSampleDemoDataIfPresent() {
   }
 }
 
+export function isHistoricalPastInvoice(invNum?: string): boolean {
+  if (!invNum) return false;
+  const clean = invNum.trim().toUpperCase();
+  if (clean.startsWith('DEN-') || clean.startsWith('INV-')) return true;
+  const match = clean.match(/MJ\/SL\/(\d+)/i);
+  if (match) {
+    const seq = parseInt(match[1], 10);
+    // Invoices up to MJ/SL/727 were created on past dates (Nov 27/28, 2026)
+    if (seq <= 727) return true;
+  }
+  return false;
+}
+
 export async function healCorruptedInvoiceDates() {
   try {
     const allInvoices = await db.invoices.toArray();
-    // Invoices created before 28 Nov 2026 (e.g. up to MJ/SL/715) whose createdAt was overwritten
+    // Invoices created before 29 Nov 2026 (e.g. up to MJ/SL/727) whose createdAt was overwritten
     // by the old Apps Script fallback to today's timestamp
-    const startOfNov28 = new Date(2026, 10, 28, 0, 0, 0).getTime();
-    const pastInvoicePrefixes = ['DEN-', 'MJ/SL/6', 'MJ/SL/70', 'MJ/SL/710', 'MJ/SL/711', 'MJ/SL/712', 'MJ/SL/713', 'MJ/SL/714', 'MJ/SL/715'];
+    const startOfNov29 = new Date(2026, 10, 29, 0, 0, 0).getTime();
 
     for (const inv of allInvoices) {
       if (!inv.id || !inv.invoiceNumber) continue;
       const num = inv.invoiceNumber.trim();
-      const isPastInvoice = pastInvoicePrefixes.some(p => num.startsWith(p));
-      if (isPastInvoice && inv.createdAt && inv.createdAt >= startOfNov28) {
+      const isPastInvoice = isHistoricalPastInvoice(num);
+      if (isPastInvoice && inv.createdAt && inv.createdAt >= startOfNov29) {
         const healedDate = new Date(2026, 10, 27, 21, 0, 0).getTime();
         await db.invoices.update(inv.id, { createdAt: healedDate });
       }

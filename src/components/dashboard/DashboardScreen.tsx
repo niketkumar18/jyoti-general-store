@@ -29,12 +29,14 @@ import {
   UserPlus
 } from 'lucide-react';
 import { db } from '../../db';
+import { isHistoricalPastInvoice } from '../../db/seedData';
 import type { ActiveTab } from '../common/Navbar';
 import type { Customer, Vendor, Invoice, LedgerEntry, VendorLedgerEntry } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { parseDateCell } from '../../utils/googleSheetsSync';
+import { deleteCustomerInvoice } from '../../utils/billManager';
 import { VendorPurchaseModal } from '../khata/VendorPurchaseModal';
 import { ReceivePaymentModal } from '../khata/ReceivePaymentModal';
 import { CalculatorModal } from '../common/CalculatorModal';
@@ -110,15 +112,18 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
     let totalCashReceived = 0;
     let totalUpiReceived = 0;
 
-    const pastInvoicePrefixes = ['DEN-', 'MJ/SL/6', 'MJ/SL/70', 'MJ/SL/710', 'MJ/SL/711', 'MJ/SL/712', 'MJ/SL/713', 'MJ/SL/714', 'MJ/SL/715'];
+    const seenInvNums = new Set<string>();
 
     invoices.forEach((inv) => {
+      const invNum = inv.invoiceNumber ? inv.invoiceNumber.trim() : `id_${inv.id}`;
+      if (seenInvNums.has(invNum)) return;
+      seenInvNums.add(invNum);
+
       allTimeSales += inv.grandTotal;
       const invCreatedAt = parseDateCell(inv.createdAt);
-      const invNum = inv.invoiceNumber ? inv.invoiceNumber.trim() : '';
-      const isPastInv = pastInvoicePrefixes.some(p => invNum.startsWith(p));
+      const isPastInv = isHistoricalPastInvoice(invNum);
 
-      // Only count as today's sale if created after start of today AND not a past invoice sequence
+      // Only count as today's sale if created after start of today AND not a historical past invoice
       if (invCreatedAt >= startOfToday && !isPastInv) {
         todaySales += inv.grandTotal;
       }
@@ -173,9 +178,14 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
     });
 
     const list: UnifiedTx[] = [];
+    const seenTxInvs = new Set<string>();
 
     // Invoices
     invoices.forEach((inv) => {
+      const invNum = inv.invoiceNumber ? inv.invoiceNumber.trim() : `id_${inv.id}`;
+      if (seenTxInvs.has(invNum)) return;
+      seenTxInvs.add(invNum);
+
       const isDue = inv.dueAmount > 0;
       const cMob = inv.customerMobile?.trim();
       const cName = inv.customerName?.trim().toLowerCase();
@@ -934,6 +944,13 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
           isOpen={Boolean(selectedInvoice)}
           invoice={selectedInvoice}
           onClose={() => setSelectedInvoice(null)}
+          onDelete={async () => {
+            if (!selectedInvoice?.id) return;
+            const num = selectedInvoice.invoiceNumber || selectedInvoice.id;
+            if (!window.confirm(`क्या आप वाकई बिल #${num} को हटाना चाहते हैं?\n• बिके हुए सभी सामान की मात्रा इन्वेंटरी में वापस जुड़ जाएगी।\n• ग्राहक का बकाया बैलेंस स्वतः कम हो जाएगा।`)) return;
+            await deleteCustomerInvoice(selectedInvoice.id, settings);
+            setSelectedInvoice(null);
+          }}
         />
       )}
     </div>

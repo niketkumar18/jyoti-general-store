@@ -1,6 +1,11 @@
 import { db } from '../db';
 import type { Invoice, ShopSettings, VendorLedgerEntry, UnitType } from '../types';
-import { syncTwoWay } from './googleSheetsSync';
+import { 
+  syncTwoWay, 
+  deleteInvoiceFromGoogleSheets, 
+  recordDeletedInvoiceNumber, 
+  syncCustomersToGoogleSheets 
+} from './googleSheetsSync';
 
 /**
  * Deletes a customer sales invoice.
@@ -41,19 +46,32 @@ export async function deleteCustomerInvoice(
           updatedAt: Date.now()
         });
       }
-
-      // Delete associated ledger entry
-      await db.ledger.where('billId').equals(invoiceId).delete();
-      if (invoice.invoiceNumber) {
-        await db.ledger.where('invoiceNumber').equals(invoice.invoiceNumber).delete();
-      }
     }
 
-    // 3. Delete invoice from database
+    // Always delete associated ledger entry
+    await db.ledger.where('billId').equals(invoiceId).delete();
+    if (invoice.invoiceNumber) {
+      await db.ledger.where('invoiceNumber').equals(invoice.invoiceNumber.trim()).delete();
+    }
+
+    // 3. Record invoice in deleted tombstone so it can never be resurrected by cloud pull
+    if (invoice.invoiceNumber) {
+      await recordDeletedInvoiceNumber(invoice.invoiceNumber);
+    }
+
+    // 4. Delete invoice from database
     await db.invoices.delete(invoiceId);
   });
 
-  // 4. Trigger cloud sync to Google Sheets
+  // 5. Delete invoice from Google Sheets and sync changes
+  if (settings.googleSheetsUrl && invoice.invoiceNumber) {
+    deleteInvoiceFromGoogleSheets(settings.googleSheetsUrl, invoice.invoiceNumber, settings.googleSheetDocumentUrl)
+      .catch((e) => console.error('Cloud delete invoice failed:', e));
+    syncCustomersToGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl)
+      .catch(() => {});
+  }
+
+  // 6. Trigger 2-way cloud sync to refresh balances
   if (settings.googleSheetsUrl) {
     syncTwoWay(settings.googleSheetsUrl, settings.googleSheetDocumentUrl)
       .catch((e) => console.error('Cloud sync error after customer invoice delete:', e));

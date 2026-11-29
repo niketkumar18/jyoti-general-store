@@ -32,10 +32,10 @@ export const ItemFormModal: React.FC<ItemFormModalProps> = ({
   const [category, setCategory] = useState<CategoryType>('flour_grains');
   const [unit, setUnit] = useState<UnitType>('PACKET');
   const [preferredVendorId, setPreferredVendorId] = useState<number | ''>('');
-  const [salePrice, setSalePrice] = useState<number>(0);
-  const [costPrice, setCostPrice] = useState<number>(0);
-  const [stockQty, setStockQty] = useState<number>(10);
-  const [lowStockThreshold, setLowStockThreshold] = useState<number>(5);
+  const [salePrice, setSalePrice] = useState<number | ''>(0);
+  const [costPrice, setCostPrice] = useState<number | ''>(0);
+  const [stockQty, setStockQty] = useState<number | ''>(10);
+  const [lowStockThreshold, setLowStockThreshold] = useState<number | ''>(5);
   const [barcode, setBarcode] = useState('');
 
   // Bulk / Quantity Discount Rule
@@ -147,10 +147,10 @@ export const ItemFormModal: React.FC<ItemFormModalProps> = ({
       nameHi: nameHi.trim() || nameEn.trim(),
       category,
       unit,
-      salePrice: Number(salePrice) || 0,
-      costPrice: Number(costPrice) || 0,
-      stockQty: Number(stockQty) || 0,
-      lowStockThreshold: Number(lowStockThreshold) || 5,
+      salePrice: typeof salePrice === 'number' ? salePrice : 0,
+      costPrice: typeof costPrice === 'number' ? costPrice : 0,
+      stockQty: typeof stockQty === 'number' ? stockQty : 0,
+      lowStockThreshold: typeof lowStockThreshold === 'number' ? lowStockThreshold : 5,
       barcode: barcode.trim() || undefined,
       bulkDiscountThreshold: thresholdVal,
       bulkDiscountPercentage: percentageVal,
@@ -363,8 +363,11 @@ export const ItemFormModal: React.FC<ItemFormModalProps> = ({
                     min="0"
                     step="any"
                     required
-                    value={salePrice || ''}
-                    onChange={(e) => setSalePrice(parseFloat(e.target.value) || 0)}
+                    value={salePrice}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSalePrice(val === '' ? '' : (isNaN(parseFloat(val)) ? '' : parseFloat(val)));
+                    }}
                     placeholder="0"
                     className="w-full pl-7 pr-3 py-2 bg-white border border-emerald-300 rounded-xl text-sm font-bold focus:ring-2 focus:ring-emerald-500"
                   />
@@ -382,8 +385,11 @@ export const ItemFormModal: React.FC<ItemFormModalProps> = ({
                     type="number"
                     min="0"
                     step="any"
-                    value={costPrice || ''}
-                    onChange={(e) => setCostPrice(parseFloat(e.target.value) || 0)}
+                    value={costPrice}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCostPrice(val === '' ? '' : (isNaN(parseFloat(val)) ? '' : parseFloat(val)));
+                    }}
                     placeholder="0"
                     className="w-full pl-7 pr-3 py-2 bg-white border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500"
                   />
@@ -449,13 +455,11 @@ export const ItemFormModal: React.FC<ItemFormModalProps> = ({
                       </label>
                       <input
                         type="number"
-                        min="2"
                         value={bulkThreshold}
-                        onChange={(e) =>
-                          setBulkThreshold(
-                            e.target.value === '' ? '' : Math.max(2, parseFloat(e.target.value) || 2)
-                          )
-                        }
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setBulkThreshold(val === '' ? '' : (isNaN(parseFloat(val)) ? '' : parseFloat(val)));
+                        }}
                         placeholder="उदा. 30"
                         className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-sm font-bold text-slate-900 focus:ring-2 focus:ring-amber-500"
                       />
@@ -600,8 +604,11 @@ export const ItemFormModal: React.FC<ItemFormModalProps> = ({
                   min="0"
                   step="any"
                   value={stockQty}
-                  onChange={(e) => setStockQty(parseFloat(e.target.value) || 0)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setStockQty(val === '' ? '' : (isNaN(parseFloat(val)) ? '' : parseFloat(val)));
+                  }}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-bold focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
 
@@ -611,11 +618,14 @@ export const ItemFormModal: React.FC<ItemFormModalProps> = ({
                 </label>
                 <input
                   type="number"
-                  min="0.1"
+                  min="0"
                   step="any"
                   value={lowStockThreshold}
-                  onChange={(e) => setLowStockThreshold(parseFloat(e.target.value) || 5)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setLowStockThreshold(val === '' ? '' : (isNaN(parseFloat(val)) ? '' : parseFloat(val)));
+                  }}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-bold focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
             </div>
