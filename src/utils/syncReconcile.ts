@@ -218,3 +218,16 @@ export function matchesCustomerLedgerEntry(
   const targetName = (customer.name || '').trim().toLowerCase();
   return Boolean(targetName && (entry.customerName || '').trim().toLowerCase() === targetName);
 }
+
+export function isHistoricalPastInvoice(invNum?: string): boolean {
+  if (!invNum) return false;
+  const clean = invNum.trim().toUpperCase();
+  if (clean.startsWith('DEN-') || clean.startsWith('INV-')) return true;
+  const match = clean.match(/MJ\/SL\/(\d+)/i);
+  if (match) {
+    const seq = parseInt(match[1], 10);
+    // Invoices up to MJ/SL/715 were created on past dates (before Nov 29, 2026)
+    if (seq <= 715) return true;
+  }
+  return false;
+}

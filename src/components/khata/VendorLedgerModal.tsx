@@ -90,7 +90,21 @@ export const VendorLedgerModal: React.FC<VendorLedgerModalProps> = ({
   ) || [];
 
   const effectiveLedgerEntries = useMemo(() => {
-    if (ledgerEntries.length > 0) return ledgerEntries;
+    if (ledgerEntries.length > 0) {
+      const seen = new Set<string>();
+      const list: VendorLedgerEntry[] = [];
+      for (const entry of ledgerEntries) {
+        const bNum = entry.billNumber ? entry.billNumber.trim().toUpperCase() : '';
+        const k = (bNum && entry.type === 'PURCHASE')
+          ? `bill_${bNum}`
+          : `${entry.type}_${entry.amount}_${(entry.description || '').trim()}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          list.push(entry);
+        }
+      }
+      return list;
+    }
     if (currentVendor && (currentVendor.currentBalance || currentVendor.totalPurchased || currentVendor.totalPaid)) {
       const openingEntry: VendorLedgerEntry = {
         id: -999,

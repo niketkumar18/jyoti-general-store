@@ -112,9 +112,9 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
     const seen = new Set<string>();
     const result: LedgerEntry[] = [];
     for (const entry of ledgerEntries) {
-      const invNum = entry.invoiceNumber?.trim() || '';
-      const matchInv = !invNum && entry.description ? entry.description.match(/बिल\s*#?([A-Za-z0-9\/\-_]+)/) : null;
-      const effectiveInvNum = invNum || (matchInv ? matchInv[1].trim() : '');
+      const invNum = entry.invoiceNumber?.trim().toUpperCase() || '';
+      const matchInv = !invNum && entry.description ? entry.description.match(/बिल\s*#?([A-Za-z0-9\/\-_]+)/i) : null;
+      const effectiveInvNum = invNum || (matchInv ? matchInv[1].trim().toUpperCase() : '');
 
       let key = '';
       if (effectiveInvNum && entry.type === 'DEBIT') {
@@ -138,7 +138,7 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
     const seen = new Set<string>();
     const result: Invoice[] = [];
     for (const inv of customerInvoices) {
-      const num = inv.invoiceNumber ? inv.invoiceNumber.trim() : `id_${inv.id}`;
+      const num = inv.invoiceNumber ? inv.invoiceNumber.trim().toUpperCase() : `id_${inv.id}`;
       if (!seen.has(num)) {
         seen.add(num);
         result.push(inv);

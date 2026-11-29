@@ -1,6 +1,6 @@
 import { db } from '../db';
 import type { Invoice, Customer, InventoryItem, LedgerEntry, Vendor, VendorLedgerEntry, ShopSettings, UnitType, InvoiceItem, ProductCategory } from '../types';
-import { initialSettings, isHistoricalPastInvoice } from '../db/seedData';
+import { initialSettings, isHistoricalPastInvoice, cleanupLocalDuplicates } from '../db/seedData';
 import { DEFAULT_CATEGORIES, createCategorySlug } from './categories';
 import {
   createSyncSerializer,
@@ -1588,14 +1588,50 @@ async function pullInternal(
     // 1. Sync Customers from Cloud FIRST (Google Sheet is Source of Truth)
     // This guarantees all customer records exist with their local IDs before syncing Invoices & Ledgers!
     if (Array.isArray(data.customers)) {
-      updatedCustomersCount = await reconcileCustomers(
-        db.customers,
-        data.customers,
-        async (localC) => {
-          if (localC.name) {
-            await db.ledger.where('customerName').equals(localC.name).delete().catch(() => {});
+      const mergedCustomers = [...data.customers];
+      const seenCustNames = new Set(data.customers.map(c => (c.name || '').trim().toLowerCase()));
+
+      if (Array.isArray(data.invoices)) {
+        for (const inv of data.invoices) {
+          if (inv.customerName && !inv.customerName.includes('Walk-in') && !inv.customerName.includes('नकद')) {
+            const k = inv.customerName.trim().toLowerCase();
+            if (!seenCustNames.has(k)) {
+              seenCustNames.add(k);
+              mergedCustomers.push({
+                name: inv.customerName.trim(),
+                mobile: inv.customerMobile || '0000000000',
+                currentBalance: Number(inv.dueAmount) || 0,
+                creditLimit: 2000,
+                riskLevel: 'safe',
+                address: 'दुकान ग्राहक'
+              });
+            }
           }
         }
+      }
+
+      if (Array.isArray(data.ledgers)) {
+        for (const led of data.ledgers) {
+          if (led.customerName && !led.customerName.includes('Walk-in') && !led.customerName.includes('नकद')) {
+            const k = led.customerName.trim().toLowerCase();
+            if (!seenCustNames.has(k)) {
+              seenCustNames.add(k);
+              mergedCustomers.push({
+                name: led.customerName.trim(),
+                mobile: '0000000000',
+                currentBalance: Number(led.runningBalance) || Number(led.amount) || 0,
+                creditLimit: 2000,
+                riskLevel: 'safe',
+                address: 'दुकान ग्राहक'
+              });
+            }
+          }
+        }
+      }
+
+      updatedCustomersCount = await reconcileCustomers(
+        db.customers,
+        mergedCustomers
       );
     }
 
@@ -1670,7 +1706,7 @@ async function pullInternal(
         const isPastInvoice = isHistoricalPastInvoice(invNum);
         const safeCreatedAt = (isCloudFallbackDate && isPastInvoice)
           ? (exists?.createdAt || new Date(2026, 10, 27, 21, 0, 0).getTime())
-          : (isCloudFallbackDate && !exists ? new Date(2026, 10, 27, 21, 0, 0).getTime() : parsedCreatedAt);
+          : (exists?.createdAt || parsedCreatedAt);
 
         // Auto-create customer if missing so all devices have identical customer records
         const cMob = cloudInv.customerMobile ? String(cloudInv.customerMobile).trim() : '';
@@ -1765,15 +1801,13 @@ async function pullInternal(
         }
       }
 
-      // If an invoice was deleted from Google Sheets, delete it locally as well
-      const nowTs = Date.now();
+      // If an invoice was explicitly deleted by user or is a demo sample invoice, delete it locally
       for (const localInv of allLocalInvoices) {
         if (!localInv.id) continue;
-        const isFreshLocal = localInv.createdAt && (nowTs - localInv.createdAt < 60000);
         const isSampleInvoice = localInv.invoiceNumber && localInv.invoiceNumber.startsWith('INV-');
-        const notInCloud = localInv.invoiceNumber && !cloudInvNums.has(localInv.invoiceNumber.trim());
+        const isTombstoned = localInv.invoiceNumber && deletedInvoiceSet.has(localInv.invoiceNumber.trim());
 
-        if (isSampleInvoice || (!isFreshLocal && notInCloud)) {
+        if (isSampleInvoice || isTombstoned) {
           await db.invoices.delete(localInv.id);
         }
       }
@@ -2201,6 +2235,7 @@ async function pullInternal(
 
     // 7. Auto-repair and link any orphaned invoices/ledgers to local customers & vendors
     await repairCustomerLinks();
+    await cleanupLocalDuplicates();
 
     return {
       success: true,

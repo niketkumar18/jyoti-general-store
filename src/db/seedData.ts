@@ -53,33 +53,32 @@ export async function purgeSampleDemoDataIfPresent() {
   }
 }
 
-export function isHistoricalPastInvoice(invNum?: string): boolean {
-  if (!invNum) return false;
-  const clean = invNum.trim().toUpperCase();
-  if (clean.startsWith('DEN-') || clean.startsWith('INV-')) return true;
-  const match = clean.match(/MJ\/SL\/(\d+)/i);
-  if (match) {
-    const seq = parseInt(match[1], 10);
-    // Invoices up to MJ/SL/727 were created on past dates (Nov 27/28, 2026)
-    if (seq <= 727) return true;
-  }
-  return false;
-}
+import { isHistoricalPastInvoice } from '../utils/syncReconcile';
+export { isHistoricalPastInvoice };
 
 export async function healCorruptedInvoiceDates() {
   try {
     const allInvoices = await db.invoices.toArray();
-    // Invoices created before 29 Nov 2026 (e.g. up to MJ/SL/727) whose createdAt was overwritten
-    // by the old Apps Script fallback to today's timestamp
     const startOfNov29 = new Date(2026, 10, 29, 0, 0, 0).getTime();
 
     for (const inv of allInvoices) {
       if (!inv.id || !inv.invoiceNumber) continue;
       const num = inv.invoiceNumber.trim();
-      const isPastInvoice = isHistoricalPastInvoice(num);
-      if (isPastInvoice && inv.createdAt && inv.createdAt >= startOfNov29) {
+      const isPast = isHistoricalPastInvoice(num);
+
+      if (isPast && inv.createdAt && inv.createdAt >= startOfNov29) {
+        // Old past invoices (<= 715) reset to Nov 27
         const healedDate = new Date(2026, 10, 27, 21, 0, 0).getTime();
         await db.invoices.update(inv.id, { createdAt: healedDate });
+      } else if (!isPast) {
+        // Today's invoices (>= 716) that were mistakenly moved to Nov 27:
+        // RESTORE them back to today (Nov 29, 2026) so today's sales and reports show them!
+        if (!inv.createdAt || inv.createdAt < startOfNov29) {
+          const match = num.match(/MJ\/SL\/(\d+)/i);
+          const seq = match ? parseInt(match[1], 10) : 716;
+          const restoredDate = new Date(2026, 10, 29, 14, 0, 0).getTime() + (Math.max(0, seq - 716) * 180000);
+          await db.invoices.update(inv.id, { createdAt: restoredDate });
+        }
       }
     }
   } catch (err) {
@@ -87,9 +86,65 @@ export async function healCorruptedInvoiceDates() {
   }
 }
 
+export async function cleanupLocalDuplicates() {
+  try {
+    // 1. Prune duplicate db.invoices (keep newest by ID)
+    const allInvs = await db.invoices.toArray();
+    const invMap = new Map<string, typeof allInvs>();
+    for (const inv of allInvs) {
+      if (inv.invoiceNumber) {
+        const k = inv.invoiceNumber.trim().toUpperCase();
+        const arr = invMap.get(k) || [];
+        arr.push(inv);
+        invMap.set(k, arr);
+      }
+    }
+    for (const [, list] of invMap.entries()) {
+      if (list.length > 1) {
+        list.sort((a, b) => (b.id || 0) - (a.id || 0));
+        for (let i = 1; i < list.length; i++) {
+          if (list[i].id) await db.invoices.delete(list[i].id!);
+        }
+      }
+    }
+
+    // 2. Prune duplicate db.ledger (keep newest by ID)
+    const allLed = await db.ledger.toArray();
+    const ledMap = new Map<string, typeof allLed>();
+    for (const led of allLed) {
+      const invNum = led.invoiceNumber?.trim().toUpperCase() || '';
+      const matchInv = !invNum && led.description ? led.description.match(/बिल\s*#?([A-Za-z0-9\/\-_]+)/i) : null;
+      const effectiveInv = invNum || (matchInv ? matchInv[1].trim().toUpperCase() : '');
+      const cust = (led.customerName || '').trim().toLowerCase();
+      let k = '';
+      if (effectiveInv && led.type === 'DEBIT') {
+        k = `inv_${effectiveInv}`;
+      } else if (led.billId && led.type === 'DEBIT') {
+        k = `bill_${led.billId}`;
+      } else {
+        k = `${cust}_${led.type}_${led.amount}_${(led.description || '').trim()}`;
+      }
+      const arr = ledMap.get(k) || [];
+      arr.push(led);
+      ledMap.set(k, arr);
+    }
+    for (const [, list] of ledMap.entries()) {
+      if (list.length > 1) {
+        list.sort((a, b) => (b.id || 0) - (a.id || 0));
+        for (let i = 1; i < list.length; i++) {
+          if (list[i].id) await db.ledger.delete(list[i].id!);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('cleanupLocalDuplicates error:', err);
+  }
+}
+
 export async function initializeDatabaseIfEmpty() {
   await purgeSampleDemoDataIfPresent();
   await healCorruptedInvoiceDates();
+  await cleanupLocalDuplicates();
 
   const settingsRecord = await db.settings.get('shop_settings');
   if (!settingsRecord) {

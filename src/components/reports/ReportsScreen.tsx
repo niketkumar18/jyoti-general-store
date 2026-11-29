@@ -49,11 +49,11 @@ export const ReportsScreen: React.FC = () => {
   const { language, t } = useLanguage();
   const { getLabel } = useCategories();
   const today = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const localTodayStr = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
   
   const [activeTab, setActiveTab] = useState<ReportTab>('DAILY');
-  const [selectedDate, setSelectedDate] = useState<string>(
-    today.toISOString().slice(0, 10) // 'YYYY-MM-DD'
-  );
+  const [selectedDate, setSelectedDate] = useState<string>(localTodayStr);
   const [selectedMonth, setSelectedMonth] = useState<number>(today.getMonth());
   const [selectedYear, setSelectedYear] = useState<number>(today.getFullYear());
 
@@ -63,6 +63,20 @@ export const ReportsScreen: React.FC = () => {
   const inventoryItems = useLiveQuery(() => db.items.toArray()) || [];
   const vendors = useLiveQuery(() => db.vendors.toArray()) || [];
   const vendorLedgerEntries = useLiveQuery(() => db.vendorLedger.toArray()) || [];
+
+  // Deduplicate invoices by invoiceNumber (ensures Reports NEVER shows duplicate entries for one invoice)
+  const uniqueInvoices = useMemo(() => {
+    const seen = new Set<string>();
+    const list: typeof invoices = [];
+    for (const inv of invoices) {
+      const invNum = inv.invoiceNumber ? inv.invoiceNumber.trim() : `id_${inv.id}`;
+      if (!seen.has(invNum)) {
+        seen.add(invNum);
+        list.push(inv);
+      }
+    }
+    return list;
+  }, [invoices]);
 
   // Dual Audit & Balance Sheet Metrics (Shop Solvency & Position)
   const totalCustomerUdhar = useMemo(() => {
@@ -82,8 +96,8 @@ export const ReportsScreen: React.FC = () => {
   }, [vendors]);
 
   const totalSalesAllTime = useMemo(() => {
-    return invoices.reduce((sum, inv) => sum + inv.grandTotal, 0);
-  }, [invoices]);
+    return uniqueInvoices.reduce((sum, inv) => sum + inv.grandTotal, 0);
+  }, [uniqueInvoices]);
 
   const netMarketPosition = (totalCustomerUdhar + totalStockAssetValue) - totalVendorDue;
 
@@ -126,7 +140,7 @@ export const ReportsScreen: React.FC = () => {
     };
 
     const allRows: CompRow[] = [];
-    invoices.forEach((inv) => {
+    uniqueInvoices.forEach((inv) => {
       (inv.items || []).forEach((it, idx) => {
         if (it.isComplementary) {
           const unitCost = getItemCostPrice(it);
@@ -154,7 +168,7 @@ export const ReportsScreen: React.FC = () => {
       totalCost: totalAllTimeCost,
       totalQty: totalAllTimeQty
     };
-  }, [invoices, inventoryMap]);
+  }, [uniqueInvoices, inventoryMap]);
 
   // ==========================================
   // 1. DAILY PROFIT DATA
@@ -165,7 +179,7 @@ export const ReportsScreen: React.FC = () => {
     const targetM = parseInt(monthStr, 10) - 1; // 0-indexed
     const targetD = parseInt(dayStr, 10);
 
-    const dayInvoices = invoices.filter((inv) => {
+    const dayInvoices = uniqueInvoices.filter((inv) => {
       const d = new Date(inv.createdAt);
       return (
         d.getFullYear() === targetY &&
@@ -269,7 +283,7 @@ export const ReportsScreen: React.FC = () => {
       creditGiven,
       creditRecovered
     };
-  }, [invoices, ledgerEntries, selectedDate, inventoryMap]);
+  }, [uniqueInvoices, ledgerEntries, selectedDate, inventoryMap]);
 
   // ==========================================
   // 2. MONTHLY PROFIT DATA (Day-by-Day)
@@ -278,7 +292,7 @@ export const ReportsScreen: React.FC = () => {
     const daysInMonth = new Date(selectedYear, selectedMonth + 1, 0).getDate();
     const monthName = language === 'hi' ? MONTH_NAMES_HI[selectedMonth] : MONTH_NAMES_EN[selectedMonth];
 
-    const monthInvoices = invoices.filter((inv) => {
+    const monthInvoices = uniqueInvoices.filter((inv) => {
       const d = new Date(inv.createdAt);
       return d.getFullYear() === selectedYear && d.getMonth() === selectedMonth;
     });
@@ -349,7 +363,7 @@ export const ReportsScreen: React.FC = () => {
         totalCreditRecovered
       }
     };
-  }, [invoices, ledgerEntries, selectedYear, selectedMonth, language, inventoryMap]);
+  }, [uniqueInvoices, ledgerEntries, selectedYear, selectedMonth, language, inventoryMap]);
 
   // ==========================================
   // 3. YEARLY AUDIT & PROFIT DATA (12-Month)
@@ -358,7 +372,7 @@ export const ReportsScreen: React.FC = () => {
     return Array.from({ length: 12 }, (_, monthIdx) => {
       const monthName = language === 'hi' ? MONTH_NAMES_HI[monthIdx] : MONTH_NAMES_EN[monthIdx];
 
-      const monthInvoices = invoices.filter((inv) => {
+      const monthInvoices = uniqueInvoices.filter((inv) => {
         const d = new Date(inv.createdAt);
         return d.getFullYear() === selectedYear && d.getMonth() === monthIdx;
       });
@@ -400,7 +414,7 @@ export const ReportsScreen: React.FC = () => {
         netOutstanding
       };
     });
-  }, [invoices, ledgerEntries, selectedYear, language, inventoryMap]);
+  }, [uniqueInvoices, ledgerEntries, selectedYear, language, inventoryMap]);
 
   // Annual Totals
   const annualSales = yearlyData.reduce((sum, m) => sum + m.totalSales, 0);

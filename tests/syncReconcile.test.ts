@@ -432,3 +432,17 @@ test('GOOGLE_APPS_SCRIPT_TEMPLATE writes VendorLedger, prevents duplicates, and 
   assert.equal(pullWithCatsAndSettings.settings.upiId, '8050832752@ybl');
   assert.equal(pullWithCatsAndSettings.settings.shopName, 'M/S JYOTI GENERAL STORE');
 });
+
+test('isHistoricalPastInvoice correctly categorizes past invoices vs today invoices', async () => {
+  const { isHistoricalPastInvoice } = await import('../src/utils/syncReconcile.ts');
+  // Past invoices: DEN-, INV-, MJ/SL/1 to MJ/SL/715
+  assert.equal(isHistoricalPastInvoice('DEN-1001'), true);
+  assert.equal(isHistoricalPastInvoice('INV-1001'), true);
+  assert.equal(isHistoricalPastInvoice('MJ/SL/671'), true);
+  assert.equal(isHistoricalPastInvoice('MJ/SL/715'), true);
+
+  // Today's invoices: MJ/SL/716 through MJ/SL/727 and beyond
+  assert.equal(isHistoricalPastInvoice('MJ/SL/716'), false);
+  assert.equal(isHistoricalPastInvoice('MJ/SL/727'), false);
+  assert.equal(isHistoricalPastInvoice('MJ/SL/728'), false);
+});
