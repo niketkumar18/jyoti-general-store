@@ -15,9 +15,10 @@ import {
   Search
 } from 'lucide-react';
 import { db } from '../../db';
-import type { Vendor, InventoryItem, UnitType, VendorLedgerEntry } from '../../types';
+import type { Vendor, InventoryItem, UnitType, VendorLedgerEntry, ProductCategory } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
+import { useCategories } from '../../utils/categories';
 import { formatCurrency } from '../../utils/formatters';
 import { playSuccessChime } from '../../utils/audio';
 import { syncTwoWay, syncItemsToGoogleSheets, syncVendorsToGoogleSheets } from '../../utils/googleSheetsSync';
@@ -41,6 +42,7 @@ interface PurchaseItemRowEditorProps {
   index: number;
   totalRows: number;
   items: InventoryItem[];
+  categories: ProductCategory[];
   onSelect: (rowId: string, itemId: string) => void;
   onRemove: (rowId: string) => void;
   onQuantityChange: (rowId: string, qty: number | '') => void;
@@ -54,6 +56,7 @@ const PurchaseItemRowEditor: React.FC<PurchaseItemRowEditorProps> = ({
   index,
   totalRows,
   items,
+  categories,
   onSelect,
   onRemove,
   onQuantityChange,
@@ -62,18 +65,29 @@ const PurchaseItemRowEditor: React.FC<PurchaseItemRowEditorProps> = ({
   onUpdateRow
 }) => {
   const [searchText, setSearchText] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [isSearching, setIsSearching] = useState(row.itemId === '');
 
   const matchedItem = typeof row.itemId === 'number'
     ? items.find((i) => i.id === row.itemId)
     : null;
 
+  const activeCategories = useMemo(() => {
+    const usedIds = new Set(items.map((i) => i.category).filter(Boolean));
+    return categories.filter((c) => usedIds.has(c.id));
+  }, [items, categories]);
+
   const matchingItems = useMemo(() => {
+    const catFiltered =
+      selectedCategory === 'ALL'
+        ? items
+        : items.filter((it) => it.category === selectedCategory);
+
     if (!searchText.trim()) {
-      return items.slice(0, 10);
+      return catFiltered.slice(0, selectedCategory === 'ALL' ? 10 : 40);
     }
     const q = searchText.toLowerCase().trim();
-    return items
+    return catFiltered
       .filter(
         (it) =>
           (it.nameHi && it.nameHi.toLowerCase().includes(q)) ||
@@ -81,8 +95,8 @@ const PurchaseItemRowEditor: React.FC<PurchaseItemRowEditorProps> = ({
           (it.barcode && it.barcode.includes(q)) ||
           (it.category && it.category.toLowerCase().includes(q))
       )
-      .slice(0, 15);
-  }, [items, searchText]);
+      .slice(0, 20);
+  }, [items, selectedCategory, searchText]);
 
   const rowQty = typeof row.quantity === 'number' && row.quantity > 0 ? row.quantity : 0;
   const rowRate = typeof row.ratePerUnit === 'number' && row.ratePerUnit > 0 ? row.ratePerUnit : 0;
@@ -176,13 +190,11 @@ const PurchaseItemRowEditor: React.FC<PurchaseItemRowEditorProps> = ({
               onChange={(e) => onUpdateRow(row.rowId, { category: e.target.value })}
               className="px-2 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-medium"
             >
-              <option value="flour_grains">आटा, चावल व अनाज</option>
-              <option value="dal_pulses">दाल व दलहन</option>
-              <option value="oil_ghee">तेल व घी</option>
-              <option value="spices_masala">मसाले</option>
-              <option value="snacks_biscuit">नाश्ता व बिस्कुट</option>
-              <option value="beverages">पेय पदार्थ (Beverages)</option>
-              <option value="other">अन्य</option>
+              {categories.map((cat) => (
+                <option key={cat.id} value={cat.id}>
+                  {cat.nameHi || cat.nameEn}
+                </option>
+              ))}
             </select>
             <input
               type="number"
@@ -230,6 +242,37 @@ const PurchaseItemRowEditor: React.FC<PurchaseItemRowEditorProps> = ({
               </button>
             )}
           </div>
+
+          {/* Quick Category Filter Pills */}
+          {activeCategories.length > 0 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+              <button
+                type="button"
+                onClick={() => setSelectedCategory('ALL')}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold whitespace-nowrap border transition-colors cursor-pointer shrink-0 ${
+                  selectedCategory === 'ALL'
+                    ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                }`}
+              >
+                सभी ({items.length})
+              </button>
+              {activeCategories.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat.id === selectedCategory ? 'ALL' : cat.id)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold whitespace-nowrap border transition-colors cursor-pointer shrink-0 ${
+                    selectedCategory === cat.id
+                      ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  {cat.nameHi || cat.nameEn}
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Search Results List */}
           <div className="bg-white border border-slate-300 rounded-xl shadow-md max-h-48 overflow-y-auto divide-y divide-slate-100">
@@ -389,6 +432,7 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
 }) => {
   const { language } = useLanguage();
   const { settings } = useSettings();
+  const { categories } = useCategories();
 
   const vendors = useLiveQuery(() => db.vendors.toArray()) || [];
   const items = useLiveQuery(() => db.items.toArray()) || [];
@@ -1323,6 +1367,7 @@ export const VendorPurchaseModal: React.FC<VendorPurchaseModalProps> = ({
                   index={index}
                   totalRows={purchaseItems.length}
                   items={items}
+                  categories={categories}
                   onSelect={handleItemSelect}
                   onRemove={handleRemoveItemRow}
                   onQuantityChange={handleRowQuantityChange}

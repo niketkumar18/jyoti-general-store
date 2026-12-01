@@ -8,7 +8,8 @@ import {
   getVendorBillTombstoneKeys,
   INITIAL_CLEANUP_CUSTOMER_NAMES,
   normalizeCustomerName,
-  mergeTombstoneLists
+  mergeTombstoneLists,
+  resolveCustomerAlias
 } from '../utils/syncReconcile';
 
 export { isHistoricalPastInvoice };
@@ -142,12 +143,13 @@ export async function cleanupLocalDuplicates() {
     );
 
     // 0. Prune tombstoned deleted customers
-    if (deletedCustSet.size > 0) {
-      const allCustomers = await db.customers.toArray();
-      for (const c of allCustomers) {
-        if (c.id && deletedCustSet.has(normalizeCustomerName(c.name))) {
-          await db.customers.delete(c.id);
-        }
+    const allCustomers = await db.customers.toArray();
+    const knownCustomerNames = new Set<string>();
+    for (const c of allCustomers) {
+      if (c.id && deletedCustSet.has(normalizeCustomerName(c.name))) {
+        await db.customers.delete(c.id);
+      } else if (c.name) {
+        knownCustomerNames.add(c.name.trim());
       }
     }
 
@@ -182,7 +184,7 @@ export async function cleanupLocalDuplicates() {
       const invNum = led.invoiceNumber ? normalizeInvoiceNumber(led.invoiceNumber) : '';
       const matchInv = !invNum && led.description ? led.description.match(/बिल\s*#?([A-Za-z0-9\/\-_]+)/i) : null;
       const effectiveInv = invNum || (matchInv ? normalizeInvoiceNumber(matchInv[1]) : '');
-      const cust = normalizeCustomerName(led.customerName);
+      const cust = normalizeCustomerName(resolveCustomerAlias(led.customerName, knownCustomerNames));
       if (
         (effectiveInv && (effectiveInv.startsWith('INV-') || deletedInvSet.has(effectiveInv))) ||
         (cust && deletedCustSet.has(cust))

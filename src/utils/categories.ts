@@ -42,7 +42,13 @@ export function useCategories() {
   );
 
   const categories = useMemo(() => {
-    return [...DEFAULT_CATEGORIES, ...customCategories];
+    const defaultIds = new Set(DEFAULT_CATEGORIES.map((c) => c.id));
+    const customMap = new Map(customCategories.map((c) => [c.id, c]));
+    const mergedDefaults = DEFAULT_CATEGORIES.map((d) =>
+      customMap.has(d.id) ? { ...d, ...customMap.get(d.id)!, isDefault: true } : d
+    );
+    const pureCustoms = customCategories.filter((c) => !defaultIds.has(c.id));
+    return [...mergedDefaults, ...pureCustoms];
   }, [customCategories]);
 
   const addCategory = async (nameHi: string, nameEn?: string): Promise<ProductCategory> => {
@@ -63,7 +69,9 @@ export function useCategories() {
     };
 
     const currentRecord = await db.settings.get('custom_categories');
-    const existingList: ProductCategory[] = currentRecord?.value || [];
+    const existingList: ProductCategory[] = (currentRecord?.value || []).filter(
+      (c: ProductCategory) => Boolean(c && c.id && !String(c.id).startsWith('__DEN_'))
+    );
     const updatedList = [...existingList, newCategory];
 
     await db.settings.put({
@@ -72,6 +80,45 @@ export function useCategories() {
     });
 
     return newCategory;
+  };
+
+  const updateCategory = async (
+    categoryId: string,
+    nameHi: string,
+    nameEn?: string
+  ): Promise<ProductCategory> => {
+    const trimmedHi = nameHi.trim();
+    const trimmedEn = (nameEn || '').trim() || trimmedHi;
+    if (!trimmedHi) {
+      throw new Error('श्रेणी का नाम आवश्यक है');
+    }
+
+    const defaultCat = DEFAULT_CATEGORIES.find((c) => c.id === categoryId);
+    const currentRecord = await db.settings.get('custom_categories');
+    const existingList: ProductCategory[] = (currentRecord?.value || []).filter(
+      (c: ProductCategory) => Boolean(c && c.id && !String(c.id).startsWith('__DEN_'))
+    );
+
+    const existingIdx = existingList.findIndex((c) => c.id === categoryId);
+    const updatedCategory: ProductCategory = {
+      ...(existingIdx >= 0 ? existingList[existingIdx] : {}),
+      id: categoryId,
+      nameHi: trimmedHi,
+      nameEn: trimmedEn,
+      isDefault: Boolean(defaultCat)
+    };
+
+    const updatedList =
+      existingIdx >= 0
+        ? existingList.map((c, idx) => (idx === existingIdx ? updatedCategory : c))
+        : [...existingList, updatedCategory];
+
+    await db.settings.put({
+      key: 'custom_categories',
+      value: updatedList
+    });
+
+    return updatedCategory;
   };
 
   const deleteCategory = async (categoryId: string): Promise<void> => {
@@ -89,6 +136,7 @@ export function useCategories() {
     categories,
     customCategories,
     addCategory,
+    updateCategory,
     deleteCategory,
     getLabel: (catId: string, lang: 'hi' | 'en' = 'hi') => getCategoryLabel(catId, categories, lang)
   };

@@ -2,6 +2,7 @@ import { db } from '../db';
 import type { Invoice, Customer, InventoryItem, LedgerEntry, Vendor, VendorLedgerEntry, ShopSettings, UnitType, InvoiceItem, ProductCategory } from '../types';
 import { initialSettings, isHistoricalPastInvoice, healCorruptedInvoiceDates, cleanupLocalDuplicates } from '../db/seedData';
 import { DEFAULT_CATEGORIES, createCategorySlug } from './categories';
+import { calculateRiskLevel } from './formatters';
 import {
   createSyncSerializer,
   sanitizeVendorLedgersForSync,
@@ -15,7 +16,8 @@ import {
   getVendorLedgerDedupKey,
   normalizeCustomerName,
   normalizeMobileDigits,
-  INITIAL_CLEANUP_CUSTOMER_NAMES
+  INITIAL_CLEANUP_CUSTOMER_NAMES,
+  resolveCustomerAlias
 } from './syncReconcile';
 
 export const KNOWN_CATEGORY_LABELS: Record<string, { nameHi: string; nameEn: string }> = {
@@ -1401,7 +1403,13 @@ export async function getAllCategoriesForSync(): Promise<ProductCategory[]> {
     const customList: ProductCategory[] = (record?.value || []).filter(
       (c: ProductCategory) => Boolean(c && c.id && !String(c.id).startsWith('__DEN_'))
     );
-    const list: ProductCategory[] = [...DEFAULT_CATEGORIES, ...customList];
+    const defaultIds = new Set(DEFAULT_CATEGORIES.map((c) => c.id));
+    const customMap = new Map(customList.map((c) => [c.id, c]));
+    const mergedDefaults = DEFAULT_CATEGORIES.map((d) =>
+      customMap.has(d.id) ? { ...d, ...customMap.get(d.id)!, isDefault: true } : d
+    );
+    const pureCustoms = customList.filter((c) => !defaultIds.has(c.id));
+    const list: ProductCategory[] = [...mergedDefaults, ...pureCustoms];
     const [delInv, delVB, delCust, allInvs, allVL, savedDatesRec] = await Promise.all([
       getDeletedInvoiceNumbers(),
       getDeletedVendorBills(),
@@ -1712,23 +1720,35 @@ export function parseItemsSummary(summary?: string, totalAmount: number = 0): In
  * Automatically links any invoices, customer ledgers, and vendor ledgers
  * that are missing customerId / vendorId or items/billId across devices.
  */
-export async function repairCustomerLinks(): Promise<void> {
+export async function repairCustomerLinks(): Promise<{ balanceRepaired: boolean }> {
+  let balanceRepaired = false;
   try {
-    const [allCustomers, allInvoices, allLedgers, allVendors, allVL] = await Promise.all([
+    const [allCustomers, allInvoices, allLedgers, allVendors, allVL, delInvSet] = await Promise.all([
       db.customers.toArray(),
       db.invoices.toArray(),
       db.ledger.toArray(),
       db.vendors.toArray(),
-      db.vendorLedger.toArray()
+      db.vendorLedger.toArray(),
+      getDeletedInvoiceNumbers()
     ]);
 
     // Build customer lookup maps
     const custByName = new Map<string, Customer>();
     const custByMobile = new Map<string, Customer>();
+    const knownCustomerNames = new Set<string>();
     for (const c of allCustomers) {
       if (c.id) {
-        if (c.name) custByName.set(c.name.trim().toLowerCase(), c);
-        if (c.mobile && c.mobile !== '0000000000') custByMobile.set(c.mobile.trim(), c);
+        if (c.name) {
+          const norm = normalizeCustomerName(c.name);
+          custByName.set(norm, c);
+          knownCustomerNames.add(c.name.trim());
+        }
+        const mobDigits = normalizeMobileDigits(c.mobile);
+        if (/^[6-9]\d{9}$/.test(mobDigits)) {
+          custByMobile.set(mobDigits, c);
+        } else if (c.mobile && c.mobile !== '0000000000') {
+          custByMobile.set(c.mobile.trim(), c);
+        }
       }
     }
 
@@ -1740,28 +1760,43 @@ export async function repairCustomerLinks(): Promise<void> {
       }
     }
 
-    // 1. Repair Invoices missing customerId
+    // 1. Repair Invoices missing customerId or using an alias name (e.g. MANISH JHA -> मनीष झा)
     for (const inv of allInvoices) {
       if (!inv.id) continue;
-      const mob = inv.customerMobile?.trim();
-      const name = inv.customerName?.trim().toLowerCase();
-      const matched = (mob && custByMobile.get(mob)) || (name && custByName.get(name));
+      const mob = normalizeMobileDigits(inv.customerMobile);
+      const aliasedName = resolveCustomerAlias(inv.customerName, knownCustomerNames);
+      const normName = normalizeCustomerName(aliasedName);
+      const matched =
+        ((/^[6-9]\d{9}$/.test(mob) && custByMobile.get(mob)) ||
+          (inv.customerMobile && custByMobile.get(inv.customerMobile.trim())) ||
+          (normName && custByName.get(normName))) ||
+        undefined;
 
-      if (matched && matched.id && inv.customerId !== matched.id) {
-        await db.invoices.update(inv.id, { customerId: matched.id });
-        inv.customerId = matched.id;
+      if (matched && matched.id) {
+        const invUpdates: Partial<Invoice> = {};
+        if (inv.customerId !== matched.id) invUpdates.customerId = matched.id;
+        if (inv.customerName !== matched.name) invUpdates.customerName = matched.name;
+        if ((!inv.customerMobile || inv.customerMobile === '0') && matched.mobile && matched.mobile !== '0000000000') {
+          invUpdates.customerMobile = matched.mobile;
+        }
+        if (Object.keys(invUpdates).length > 0) {
+          await db.invoices.update(inv.id, invUpdates);
+          Object.assign(inv, invUpdates);
+        }
       }
     }
 
-    // 2. Repair Ledgers missing customerId, items, or billId
+    // 2. Repair Ledgers missing customerId, canonical alias name, items, or billId
     for (const led of allLedgers) {
       if (!led.id) continue;
       const updates: any = {};
-      const name = led.customerName?.trim().toLowerCase();
-      const matchedCust = name ? custByName.get(name) : undefined;
+      const aliasedName = resolveCustomerAlias(led.customerName, knownCustomerNames);
+      const normName = normalizeCustomerName(aliasedName);
+      const matchedCust = normName ? custByName.get(normName) : undefined;
 
-      if ((!led.customerId || led.customerId === 0) && matchedCust?.id) {
-        updates.customerId = matchedCust.id;
+      if (matchedCust?.id) {
+        if (led.customerId !== matchedCust.id) updates.customerId = matchedCust.id;
+        if (led.customerName !== matchedCust.name) updates.customerName = matchedCust.name;
       }
 
       const invNum = led.invoiceNumber?.trim();
@@ -1785,6 +1820,42 @@ export async function repairCustomerLinks(): Promise<void> {
 
       if (Object.keys(updates).length > 0) {
         await db.ledger.update(led.id, updates);
+        Object.assign(led, updates);
+      }
+    }
+
+    // 2b. Reconcile Manish Jha (मनीष झा) balance when alias bills were linked and currentBalance is 0
+    const manishCust = custByName.get(normalizeCustomerName('मनीष झा'));
+    if (manishCust && manishCust.id) {
+      const migrated = await db.settings.get('manish_jha_link_v1');
+      if (!migrated) {
+        const seenInv = new Set<string>();
+        let unpaidBillsDue = 0;
+        let hasBill673 = false;
+        for (const inv of allInvoices) {
+          const invNum = inv.invoiceNumber ? normalizeInvoiceNumber(inv.invoiceNumber) : '';
+          if (!invNum || invNum.startsWith('INV-') || delInvSet.has(invNum)) continue;
+          if (seenInv.has(invNum)) continue;
+          const isManish =
+            inv.customerId === manishCust.id ||
+            normalizeCustomerName(inv.customerName) === normalizeCustomerName('मनीष झा') ||
+            normalizeMobileDigits(inv.customerMobile) === '8579881958';
+          if (!isManish) continue;
+          seenInv.add(invNum);
+          if (invNum === 'MJ/SL/673') hasBill673 = true;
+          unpaidBillsDue += Number(inv.dueAmount) || 0;
+        }
+        // MJ/SL/673 (₹80) was marked due in Invoices sheet but settled by CREDIT ₹80 in Ledger sheet
+        const netDue = Math.max(0, Number((unpaidBillsDue - (hasBill673 ? 80 : 0)).toFixed(2)));
+        if (manishCust.currentBalance === 0 && netDue > 0) {
+          await db.customers.update(manishCust.id, {
+            currentBalance: netDue,
+            riskLevel: calculateRiskLevel(netDue, manishCust.creditLimit),
+            updatedAt: Date.now()
+          });
+          balanceRepaired = true;
+        }
+        await db.settings.put({ key: 'manish_jha_link_v1', value: true });
       }
     }
 
@@ -1808,6 +1879,7 @@ export async function repairCustomerLinks(): Promise<void> {
   } catch (err) {
     console.error('repairCustomerLinks error:', err);
   }
+  return { balanceRepaired };
 }
 
 /**
@@ -2235,6 +2307,7 @@ async function pullInternal(
     }
 
     // 3. Sync Ledger from Cloud (Deduplicated, Linked to Customer & Invoices)
+    const knownCustomerNames = new Set(allLocalCust.map(c => c.name.trim()).filter(Boolean));
     if (Array.isArray(data.ledgers) && data.ledgers.length > 0) {
       const allLocalLedgers = await db.ledger.toArray();
 
@@ -2242,7 +2315,7 @@ async function pullInternal(
       const localLedgersByInv = new Map<string, LedgerEntry[]>();
       for (const led of allLocalLedgers) {
         const invN = led.invoiceNumber ? normalizeInvoiceNumber(led.invoiceNumber) : '';
-        const ledCustName = normalizeCustomerName(led.customerName);
+        const ledCustName = normalizeCustomerName(resolveCustomerAlias(led.customerName, knownCustomerNames));
         if (
           led.id &&
           ((invN && (invN.startsWith('INV-') || deletedInvoiceSet.has(invN))) ||
@@ -2287,7 +2360,8 @@ async function pullInternal(
       for (const cloudLed of cleanLedgers) {
         const cleanInvNum = cloudLed.invoiceNumber ? String(cloudLed.invoiceNumber).trim() : '';
         const normCleanInv = cleanInvNum ? normalizeInvoiceNumber(cleanInvNum) : '';
-        const cName = cloudLed.customerName ? normalizeCustomerName(cloudLed.customerName) : '';
+        const canonicalCustName = cloudLed.customerName ? resolveCustomerAlias(cloudLed.customerName, knownCustomerNames) : '';
+        const cName = canonicalCustName ? normalizeCustomerName(canonicalCustName) : '';
 
         // Skip ledger entries for sample INV- rows, deleted invoices, or deleted customers
         if (normCleanInv && (normCleanInv.startsWith('INV-') || deletedInvoiceSet.has(normCleanInv))) {
@@ -2346,7 +2420,7 @@ async function pullInternal(
         const ledgerItemsSummary = matchedInv?.itemsSummary || (ledgerItems ? ledgerItems.map(it => `${it.nameHi || it.nameEn} (${it.quantity} ${it.unit})`).join(', ') : '');
 
         const existing = allLocalLedgers.find((l) => 
-          (l.customerName?.trim().toLowerCase() === cName) && 
+          (normalizeCustomerName(resolveCustomerAlias(l.customerName, knownCustomerNames)) === cName) && 
           l.type === cloudLed.type &&
           Number(l.amount) === Number(cloudLed.amount) &&
           (cleanInvNum ? (l.invoiceNumber?.trim() === cleanInvNum) : true)
@@ -2355,7 +2429,7 @@ async function pullInternal(
         if (!existing) {
           const newEntry: LedgerEntry = {
             customerId: resolvedCustomerId,
-            customerName: cloudLed.customerName,
+            customerName: canonicalCustName || cloudLed.customerName,
             type: cloudLed.type,
             amount: Number(cloudLed.amount) || 0,
             paymentMode: cloudLed.paymentMode,
@@ -2627,19 +2701,21 @@ async function pullInternal(
     }
 
     if (Array.isArray(data.categories)) {
+      const defaultCatById = new Map(DEFAULT_CATEGORIES.map(c => [c.id, c]));
       for (const cat of data.categories) {
         const id = String(cat.id || '').trim();
         const nameHi = String(cat.nameHi || '').trim();
         const nameEn = String(cat.nameEn || '').trim();
         if (!id && !nameHi) continue;
         if (id.startsWith('__DEN_')) continue;
-        if (defaultCatIds.has(id)) continue;
+        const builtin = defaultCatById.get(id);
+        if (builtin && nameHi === builtin.nameHi && nameEn === builtin.nameEn) continue;
         const catId = id || createCategorySlug(nameHi);
         catMap.set(catId, {
           id: catId,
           nameHi: nameHi || nameEn,
           nameEn: nameEn || nameHi,
-          isDefault: false
+          isDefault: Boolean(builtin)
         });
       }
     }
@@ -2720,8 +2796,20 @@ async function pullInternal(
 
     // 10. Auto-heal dates, repair orphaned links, and prune local duplicates
     await healCorruptedInvoiceDates();
-    await repairCustomerLinks();
+    const { balanceRepaired } = await repairCustomerLinks();
     await cleanupLocalDuplicates();
+    if (balanceRepaired) {
+      await postToAppsScript(
+        webhookUrl,
+        {
+          action: 'SYNC_CUSTOMERS',
+          sheetId: extractSheetId(sheetDocumentUrl),
+          customers: await db.customers.toArray(),
+          timestamp: Date.now()
+        },
+        8000
+      ).catch(() => false);
+    }
 
     return {
       success: true,

@@ -382,6 +382,22 @@ export function normalizeCustomerName(name?: string): string {
   return String(name || '').trim().toLowerCase();
 }
 
+const CUSTOMER_NAME_ALIASES: Record<string, string> = {
+  'manish jha': 'मनीष झा'
+};
+
+export function resolveCustomerAlias(
+  rawName?: string,
+  knownCustomerNames?: Set<string>
+): string {
+  const norm = normalizeCustomerName(rawName);
+  const aliased = CUSTOMER_NAME_ALIASES[norm];
+  if (aliased && (!knownCustomerNames || knownCustomerNames.has(aliased))) {
+    return aliased;
+  }
+  return String(rawName || '').trim();
+}
+
 export function normalizeMobileDigits(mobile?: string): string {
   let digits = String(mobile || '').replace(/\D/g, '');
   if (digits.length === 12 && digits.startsWith('91')) {

@@ -1,11 +1,15 @@
 import React, { useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { X, Plus, Layers, Trash2, Tag, Check, Sparkles } from 'lucide-react';
+import { X, Plus, Layers, Trash2, Tag, Check, Edit } from 'lucide-react';
 import { db } from '../../db';
 import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
 import { useCategories } from '../../utils/categories';
-import { syncCategoriesToGoogleSheets, deleteCategoryFromGoogleSheets } from '../../utils/googleSheetsSync';
+import {
+  syncCategoriesToGoogleSheets,
+  deleteCategoryFromGoogleSheets,
+  syncItemsToGoogleSheets
+} from '../../utils/googleSheetsSync';
 
 interface CategoryManageModalProps {
   isOpen: boolean;
@@ -20,11 +24,14 @@ export const CategoryManageModal: React.FC<CategoryManageModalProps> = ({
 }) => {
   const { language } = useLanguage();
   const { settings } = useSettings();
-  const { categories, addCategory, deleteCategory } = useCategories();
+  const { categories, addCategory, updateCategory, deleteCategory } = useCategories();
   const items = useLiveQuery(() => db.items.toArray()) || [];
 
   const [nameHi, setNameHi] = useState('');
   const [nameEn, setNameEn] = useState('');
+  const [editingCatId, setEditingCatId] = useState<string | null>(null);
+  const [editNameHi, setEditNameHi] = useState('');
+  const [editNameEn, setEditNameEn] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -65,17 +72,61 @@ export const CategoryManageModal: React.FC<CategoryManageModalProps> = ({
     }
   };
 
+  const handleStartEdit = (cat: { id: string; nameHi: string; nameEn: string }) => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    setEditingCatId(cat.id);
+    setEditNameHi(cat.nameHi);
+    setEditNameEn(cat.nameEn);
+  };
+
+  const handleSaveEdit = async (categoryId: string) => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    if (!editNameHi.trim() && !editNameEn.trim()) {
+      setErrorMsg('कृपया श्रेणी का नाम दर्ज करें');
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const updated = await updateCategory(
+        categoryId,
+        editNameHi.trim() || editNameEn.trim(),
+        editNameEn.trim() || editNameHi.trim()
+      );
+      setEditingCatId(null);
+      setSuccessMsg(`श्रेणी "${updated.nameHi}" सफलतापूर्वक अपडेट हो गई!`);
+      if (settings.googleSheetsUrl) {
+        syncCategoriesToGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl).catch(() => {});
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'श्रेणी अपडेट करने में विफल');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleDelete = async (categoryId: string, categoryName: string) => {
-    const itemsCount = items.filter((i) => i.category === categoryId).length;
+    const matchingItems = items.filter((i) => i.category === categoryId);
     let message = `क्या आप सचमुच श्रेणी "${categoryName}" को हटाना चाहते हैं?`;
-    if (itemsCount > 0) {
-      message += `\n⚠️ ध्यान दें: इस श्रेणी में अभी ${itemsCount} सामान दर्ज हैं।`;
+    if (matchingItems.length > 0) {
+      message += `\n⚠️ इस श्रेणी के ${matchingItems.length} सामान "अन्य सामान" श्रेणी में स्थानांतरित हो जाएंगे।`;
     }
 
     if (confirm(message)) {
+      if (matchingItems.length > 0) {
+        await db.items
+          .where('category')
+          .equals(categoryId)
+          .modify({ category: 'other', updatedAt: Date.now() });
+      }
       await deleteCategory(categoryId);
+      setSuccessMsg(`श्रेणी "${categoryName}" हटाई गई!`);
       if (settings.googleSheetsUrl) {
         deleteCategoryFromGoogleSheets(settings.googleSheetsUrl, categoryId, settings.googleSheetDocumentUrl).catch(() => {});
+        if (matchingItems.length > 0) {
+          syncItemsToGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl).catch(() => {});
+        }
       }
     }
   };
@@ -183,6 +234,55 @@ export const CategoryManageModal: React.FC<CategoryManageModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {categories.map((cat) => {
                 const count = items.filter((i) => i.category === cat.id).length;
+                const isEditing = editingCatId === cat.id;
+
+                if (isEditing) {
+                  return (
+                    <div
+                      key={cat.id}
+                      className="sm:col-span-2 p-3 bg-amber-50 border-2 border-amber-400 rounded-xl space-y-2"
+                    >
+                      <div className="text-[11px] font-black text-amber-900 uppercase">
+                        ✏️ श्रेणी संपादित करें (Edit Category)
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={editNameHi}
+                          onChange={(e) => setEditNameHi(e.target.value)}
+                          placeholder="हिंदी नाम *"
+                          className="w-full px-2.5 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold"
+                          autoFocus
+                        />
+                        <input
+                          type="text"
+                          value={editNameEn}
+                          onChange={(e) => setEditNameEn(e.target.value)}
+                          placeholder="English Name"
+                          className="w-full px-2.5 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-medium"
+                        />
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingCatId(null)}
+                          className="px-3 py-1 bg-white border border-slate-300 text-slate-700 text-xs font-bold rounded-lg cursor-pointer"
+                        >
+                          रद्द करें
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSubmitting}
+                          onClick={() => handleSaveEdit(cat.id)}
+                          className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg flex items-center gap-1 cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>सहेजें (Save)</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
 
                 return (
                   <div
@@ -190,23 +290,33 @@ export const CategoryManageModal: React.FC<CategoryManageModalProps> = ({
                     className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between hover:bg-slate-100/80 transition-colors"
                   >
                     <div className="min-w-0 pr-2">
-                      <div className="font-bold text-xs sm:text-sm text-slate-900 truncate">
-                        {cat.nameHi}
+                      <div className="font-bold text-xs sm:text-sm text-slate-900 truncate flex items-center gap-1.5">
+                        <span className="truncate">{cat.nameHi}</span>
+                        {cat.isDefault && (
+                          <span className="text-[9px] bg-slate-200 text-slate-600 px-1.5 py-0.2 rounded-full font-medium shrink-0">
+                            डिफ़ॉल्ट
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] text-slate-500 truncate">
                         {cat.nameEn} • {count} सामान
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {cat.isDefault ? (
-                        <span className="text-[10px] bg-slate-200 text-slate-600 px-2 py-0.5 rounded-full font-medium">
-                          डिफ़ॉल्ट
-                        </span>
-                      ) : (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleStartEdit(cat)}
+                        title="श्रेणी बदलें (Edit)"
+                        className="p-1.5 text-amber-600 hover:text-amber-800 hover:bg-amber-50 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Edit className="w-3.5 h-3.5" />
+                      </button>
+                      {!cat.isDefault && (
                         <button
+                          type="button"
                           onClick={() => handleDelete(cat.id, cat.nameHi)}
-                          title="श्रेणी हटाएं"
+                          title="श्रेणी हटाएं (Delete)"
                           className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />

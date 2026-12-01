@@ -561,4 +561,10 @@ test('validateCustomerMobile requires 10-digit mobile on creation and prevents d
   const okNew = validateCustomerMobile({ mobile: '9911223344', existingCustomers: existing, isEdit: false });
   assert.equal(okNew.ok, true);
   assert.equal(okNew.mobile, '9911223344');
+
+  const { resolveCustomerAlias } = await import('../src/utils/syncReconcile.ts');
+  const known = new Set(['मनीष झा', 'रितेश चौधरी']);
+  assert.equal(resolveCustomerAlias('MANISH JHA', known), 'मनीष झा');
+  assert.equal(resolveCustomerAlias(' manish jha ', known), 'मनीष झा');
+  assert.equal(resolveCustomerAlias('रितेश चौधरी', known), 'रितेश चौधरी');
 });
