@@ -22,7 +22,8 @@ import { db } from '../../db';
 import type { Customer, RiskLevel, Vendor } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
-import { deleteCustomerFromGoogleSheets } from '../../utils/googleSheetsSync';
+import { deleteCustomerFromGoogleSheets, recordDeletedCustomerName } from '../../utils/googleSheetsSync';
+import { normalizeCustomerName } from '../../utils/syncReconcile';
 import { formatCurrency } from '../../utils/formatters';
 import { CreditBadge } from '../common/CreditBadge';
 import { CustomerLedgerModal } from './CustomerLedgerModal';
@@ -94,10 +95,22 @@ export const KhataScreen: React.FC = () => {
 
     if (window.confirm(confirmMsg)) {
       try {
-        await db.customers.delete(c.id);
-        await db.ledger.where('customerId').equals(c.id).delete();
+        await db.transaction('rw', [db.customers, db.ledger, db.settings], async () => {
+          await recordDeletedCustomerName(c.name);
+          await db.customers.delete(c.id!);
+          await db.ledger.where('customerId').equals(c.id!).delete();
+          const targetName = normalizeCustomerName(c.name);
+          if (targetName) {
+            const nameLedgers = await db.ledger
+              .filter((l) => normalizeCustomerName(l.customerName) === targetName)
+              .toArray();
+            for (const nl of nameLedgers) {
+              if (nl.id) await db.ledger.delete(nl.id);
+            }
+          }
+        });
         if (settings.googleSheetsUrl) {
-          deleteCustomerFromGoogleSheets(settings.googleSheetsUrl, c, settings.googleSheetDocumentUrl);
+          await deleteCustomerFromGoogleSheets(settings.googleSheetsUrl, c, settings.googleSheetDocumentUrl);
         }
       } catch (err) {
         console.error('Failed to delete customer:', err);

@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
 import { X, UserCheck, UserPlus, Shield } from 'lucide-react';
 import type { Customer } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
-import { syncCustomersToGoogleSheets } from '../../utils/googleSheetsSync';
+import { syncCustomersToGoogleSheets, unrecordDeletedCustomerName } from '../../utils/googleSheetsSync';
+import { validateCustomerMobile } from '../../utils/syncReconcile';
 import { calculateRiskLevel } from '../../utils/formatters';
 import { db } from '../../db';
 
@@ -20,14 +22,17 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
 }) => {
   const { language, t } = useLanguage();
   const { settings } = useSettings();
+  const existingCustomers = useLiveQuery(() => db.customers.toArray()) || [];
 
   const [name, setName] = useState('');
   const [mobile, setMobile] = useState('');
   const [address, setAddress] = useState('');
   const [creditLimit, setCreditLimit] = useState<number>(settings.defaultCreditLimit || 2000);
   const [notes, setNotes] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
+    setFormError(null);
     if (customerToEdit) {
       setName(customerToEdit.name);
       setMobile(customerToEdit.mobile);
@@ -47,12 +52,24 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     if (!name.trim()) {
-      alert('कृपया ग्राहक का नाम दर्ज करें');
+      setFormError('कृपया ग्राहक का नाम दर्ज करें');
       return;
     }
 
-    const cleanMobile = mobile.trim() || '0000000000';
+    const mobileCheck = validateCustomerMobile({
+      mobile,
+      existingCustomers,
+      excludeId: customerToEdit?.id,
+      isEdit: Boolean(customerToEdit)
+    });
+    if (!mobileCheck.ok) {
+      setFormError(mobileCheck.error || 'अमान्य मोबाइल नंबर');
+      return;
+    }
+
+    const cleanMobile = mobileCheck.mobile;
     const limitNum = Number(creditLimit) || 2000;
 
     if (customerToEdit?.id) {
@@ -67,6 +84,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
         updatedAt: Date.now()
       });
     } else {
+      await unrecordDeletedCustomerName(name.trim());
       const newCustomer: Omit<Customer, 'id'> = {
         name: name.trim(),
         mobile: cleanMobile,
@@ -110,6 +128,11 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden">
           <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1 min-h-0">
+            {formError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-bold text-rose-700">
+                ⚠️ {formError}
+              </div>
+            )}
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 {t('customer_name')} *
@@ -118,8 +141,8 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                 type="text"
                 required
                 value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="उदा. रमेश कुमार (वर्मा जी)"
+                onChange={(e) => { setName(e.target.value); setFormError(null); }}
+                placeholder="उदा. प्रकाश वर्मा"
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-medium focus:ring-2 focus:ring-emerald-500"
                 autoFocus
               />
@@ -127,13 +150,20 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                {t('customer_mobile')}
+                {t('customer_mobile')} {!customerToEdit && '*'}
               </label>
               <input
                 type="tel"
+                inputMode="numeric"
+                maxLength={10}
+                required={!customerToEdit}
                 value={mobile}
-                onChange={(e) => setMobile(e.target.value)}
-                placeholder="10 अंकों का मोबाइल नंबर"
+                onChange={(e) => {
+                  const digits = e.target.value.replace(/\D/g, '').slice(0, 10);
+                  setMobile(digits);
+                  setFormError(null);
+                }}
+                placeholder="10 अंकों का मोबाइल नंबर (उदा. 9876543210)"
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono focus:ring-2 focus:ring-emerald-500"
               />
             </div>

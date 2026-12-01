@@ -370,3 +370,61 @@ export function mergeTombstoneLists(
   }
   return Array.from(seen);
 }
+
+export const INITIAL_CLEANUP_CUSTOMER_NAMES = [
+  'विक्रम यादव (ठेकेदार)',
+  'सोनू शर्मा (पंडित जी)',
+  'दिनेश कुमार साहू',
+  'रमेश कुमार (वर्मा जी)'
+];
+
+export function normalizeCustomerName(name?: string): string {
+  return String(name || '').trim().toLowerCase();
+}
+
+export function normalizeMobileDigits(mobile?: string): string {
+  let digits = String(mobile || '').replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) {
+    digits = digits.slice(2);
+  } else if (digits.length === 11 && digits.startsWith('0')) {
+    digits = digits.slice(1);
+  }
+  return digits;
+}
+
+export function validateCustomerMobile(params: {
+  mobile: string;
+  existingCustomers: Array<Pick<Customer, 'id' | 'name' | 'mobile'>>;
+  excludeId?: number;
+  isEdit?: boolean;
+}): { ok: boolean; mobile: string; error?: string } {
+  const rawTrimmed = String(params.mobile || '').trim();
+  const normalized = normalizeMobileDigits(rawTrimmed);
+  const isLegacyPlaceholder = !rawTrimmed || rawTrimmed === '-' || rawTrimmed === '0000000000';
+
+  if (!params.isEdit || !isLegacyPlaceholder) {
+    if (!/^[6-9]\d{9}$/.test(normalized)) {
+      return {
+        ok: false,
+        mobile: rawTrimmed,
+        error: 'कृपया सही 10 अंकों का मोबाइल नंबर दर्ज करें (उदा. 9876543210)।'
+      };
+    }
+  }
+
+  if (/^[6-9]\d{9}$/.test(normalized)) {
+    const dup = params.existingCustomers.find(
+      (c) => c.id !== params.excludeId && normalizeMobileDigits(c.mobile) === normalized
+    );
+    if (dup) {
+      return {
+        ok: false,
+        mobile: normalized,
+        error: `यह मोबाइल नंबर (${normalized}) पहले से ग्राहक "${dup.name}" के नाम से दर्ज है! एक नंबर से दो ग्राहक नहीं बना सकते।`
+      };
+    }
+    return { ok: true, mobile: normalized };
+  }
+
+  return { ok: true, mobile: rawTrimmed || '0000000000' };
+}

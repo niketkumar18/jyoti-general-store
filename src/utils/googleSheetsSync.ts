@@ -12,7 +12,10 @@ import {
   getVendorBillTombstoneKeys,
   mergeTombstoneLists,
   getExactHistoricalInvoiceTimestamp,
-  getVendorLedgerDedupKey
+  getVendorLedgerDedupKey,
+  normalizeCustomerName,
+  normalizeMobileDigits,
+  INITIAL_CLEANUP_CUSTOMER_NAMES
 } from './syncReconcile';
 
 export const KNOWN_CATEGORY_LABELS: Record<string, { nameHi: string; nameEn: string }> = {
@@ -103,6 +106,43 @@ export async function recordDeletedVendorBill(
     await db.settings.put({ key: 'deleted_vendor_bills', value: merged });
   } catch (err) {
     console.error('Failed to record deleted vendor bill:', err);
+  }
+}
+
+export async function getDeletedCustomerNames(): Promise<Set<string>> {
+  try {
+    const record = await db.settings.get('deleted_customers');
+    const arr: string[] = record?.value || [];
+    const migrated = await db.settings.get('cleanup_demo_customers_v1');
+    const defaults = migrated ? [] : INITIAL_CLEANUP_CUSTOMER_NAMES;
+    return new Set([...defaults, ...arr].map(normalizeCustomerName).filter(Boolean));
+  } catch {
+    return new Set(INITIAL_CLEANUP_CUSTOMER_NAMES.map(normalizeCustomerName));
+  }
+}
+
+export async function recordDeletedCustomerName(name: string): Promise<void> {
+  const clean = normalizeCustomerName(name);
+  if (!clean) return;
+  try {
+    const record = await db.settings.get('deleted_customers');
+    const merged = mergeTombstoneLists(record?.value || [], [clean]).map(normalizeCustomerName).filter(Boolean);
+    await db.settings.put({ key: 'deleted_customers', value: Array.from(new Set(merged)) });
+  } catch (err) {
+    console.error('Failed to record deleted customer:', err);
+  }
+}
+
+export async function unrecordDeletedCustomerName(name: string): Promise<void> {
+  const clean = normalizeCustomerName(name);
+  if (!clean) return;
+  try {
+    const record = await db.settings.get('deleted_customers');
+    const arr: string[] = record?.value || [];
+    const filtered = arr.map(normalizeCustomerName).filter((n) => n && n !== clean);
+    await db.settings.put({ key: 'deleted_customers', value: Array.from(new Set(filtered)) });
+  } catch (err) {
+    console.error('Failed to unrecord deleted customer:', err);
   }
 }
 
@@ -952,7 +992,8 @@ function doPost(e) {
         ['thermalPaperWidth', 'प्रिंटर पेपर साइज़ (58mm/80mm)'],
         ['defaultCreditLimit', 'डिफ़ॉल्ट उधार सीमा (₹)'],
         ['deleted_invoices', 'हटाए गए बिल'],
-        ['deleted_vendor_bills', 'हटाए गए सप्लायर बिल']
+        ['deleted_vendor_bills', 'हटाए गए सप्लायर बिल'],
+        ['deleted_customers', 'हटाए गए ग्राहक']
       ];
       var lastRowSet = sheetSettings.getLastRow();
       var existingSetMap = {};
@@ -1006,6 +1047,8 @@ function doPost(e) {
 
     // 10. DELETE CUSTOMER ACTION
     if (payload.action === 'DELETE_CUSTOMER' && (payload.name || payload.mobile)) {
+      var targetMobC = String(payload.mobile || '').trim();
+      var targetNameC = String(payload.name || '').trim().toLowerCase();
       var lastRowC = sheetCust.getLastRow();
       if (lastRowC > 1) {
         var dataC = sheetCust.getRange(2, 1, lastRowC - 1, 2).getValues();
@@ -1013,13 +1056,22 @@ function doPost(e) {
           var cName = String(dataC[dc][0] || '').trim().toLowerCase();
           var cMob = String(dataC[dc][1] || '').trim();
           if (
-            (payload.mobile && cMob && cMob === String(payload.mobile).trim()) ||
-            (payload.name && cName && cName === String(payload.name).trim().toLowerCase())
+            (targetMobC && targetMobC !== '0000000000' && cMob === targetMobC) ||
+            (targetNameC && cName === targetNameC)
           ) {
             sheetCust.deleteRow(dc + 2);
           }
         }
       }
+      if (targetNameC && sheetLedger && sheetLedger.getLastRow() > 1) {
+        var dataLC = sheetLedger.getRange(2, 2, sheetLedger.getLastRow() - 1, 1).getValues();
+        for (var dlc = dataLC.length - 1; dlc >= 0; dlc--) {
+          if (String(dataLC[dlc][0] || '').trim().toLowerCase() === targetNameC) {
+            sheetLedger.deleteRow(dlc + 2);
+          }
+        }
+      }
+      SpreadsheetApp.flush();
     }
 
     // 11. DELETE VENDOR ACTION
@@ -1350,18 +1402,23 @@ export async function getAllCategoriesForSync(): Promise<ProductCategory[]> {
       (c: ProductCategory) => Boolean(c && c.id && !String(c.id).startsWith('__DEN_'))
     );
     const list: ProductCategory[] = [...DEFAULT_CATEGORIES, ...customList];
-    const [delInv, delVB, allInvs, allVL, savedDatesRec] = await Promise.all([
+    const [delInv, delVB, delCust, allInvs, allVL, savedDatesRec] = await Promise.all([
       getDeletedInvoiceNumbers(),
       getDeletedVendorBills(),
+      getDeletedCustomerNames(),
       db.invoices.toArray(),
       db.vendorLedger.toArray(),
       db.settings.get('cloud_record_dates')
     ]);
-    if (delInv.size > 0 || delVB.size > 0) {
+    if (delInv.size > 0 || delVB.size > 0 || delCust.size > 0) {
       list.push({
         id: TOMBSTONE_CATEGORY_ID,
         nameHi: 'SYSTEM_DELETED_RECORDS',
-        nameEn: JSON.stringify({ inv: Array.from(delInv), vb: Array.from(delVB) }),
+        nameEn: JSON.stringify({
+          inv: Array.from(delInv),
+          vb: Array.from(delVB),
+          cust: Array.from(delCust)
+        }),
         isDefault: false
       });
     }
@@ -1408,13 +1465,15 @@ export async function getAllCategoriesForSync(): Promise<ProductCategory[]> {
 }
 
 async function buildTombstoneSyncData() {
-  const [delInvSet, delVBSet] = await Promise.all([
+  const [delInvSet, delVBSet, delCustSet] = await Promise.all([
     getDeletedInvoiceNumbers(),
-    getDeletedVendorBills()
+    getDeletedVendorBills(),
+    getDeletedCustomerNames()
   ]);
   const deletedInvoices = Array.from(delInvSet);
   const deletedVendorBills = Array.from(delVBSet);
-  return { deletedInvoices, deletedVendorBills };
+  const deletedCustomers = Array.from(delCustSet);
+  return { deletedInvoices, deletedVendorBills, deletedCustomers };
 }
 
 /**
@@ -1499,15 +1558,18 @@ async function pushPendingInternal(
 
     const settingsRec = await db.settings.get('shop_settings');
     const currentSettings: ShopSettings = settingsRec?.value || initialSettings;
-    const { deletedInvoices, deletedVendorBills } = await buildTombstoneSyncData();
+    const { deletedInvoices, deletedVendorBills, deletedCustomers } = await buildTombstoneSyncData();
     const deletedInvSet = new Set(deletedInvoices);
     const deletedVBSet = new Set(deletedVendorBills);
+    const deletedCustSet = new Set(deletedCustomers);
 
     const safeUnsyncedInvoices = uniqueUnsyncedInvoices.filter(
       (inv) => !inv.invoiceNumber || !deletedInvSet.has(normalizeInvoiceNumber(inv.invoiceNumber))
     );
     const safeUnsyncedLedgers = uniqueUnsyncedLedgers.filter(
-      (led) => !led.invoiceNumber || !deletedInvSet.has(normalizeInvoiceNumber(led.invoiceNumber))
+      (led) =>
+        (!led.invoiceNumber || !deletedInvSet.has(normalizeInvoiceNumber(led.invoiceNumber))) &&
+        (!led.customerName || !deletedCustSet.has(normalizeCustomerName(led.customerName)))
     );
     const safeUnsyncedVendorLedgers = uniqueUnsyncedVendorLedgers.filter(
       (vl) => !getVendorBillTombstoneKeys(vl).some((k) => deletedVBSet.has(k))
@@ -1525,10 +1587,12 @@ async function pushPendingInternal(
       categories: allCategories,
       deletedInvoices,
       deletedVendorBills,
+      deletedCustomers,
       settings: {
         ...currentSettings,
         deleted_invoices: deletedInvoices.join(','),
-        deleted_vendor_bills: deletedVendorBills.join(',')
+        deleted_vendor_bills: deletedVendorBills.join(','),
+        deleted_customers: deletedCustomers.join(',')
       },
       timestamp: Date.now()
     };
@@ -1824,13 +1888,15 @@ async function pullInternal(
     let updatedVendorsCount = 0;
 
     // 0. Merge Cloud Tombstones & Record Dates (Settings + Categories markers) FIRST
-    const [localDeletedInvSet, localDeletedVBSet, localDatesRec] = await Promise.all([
+    const [localDeletedInvSet, localDeletedVBSet, localDeletedCustSet, localDatesRec] = await Promise.all([
       getDeletedInvoiceNumbers(),
       getDeletedVendorBills(),
+      getDeletedCustomerNames(),
       db.settings.get('cloud_record_dates')
     ]);
     let cloudTombstoneInvs: string[] = [];
     let cloudTombstoneVBs: string[] = [];
+    let cloudTombstoneCusts: string[] = [];
     const localDatesVal = (localDatesRec?.value as { inv?: Record<string, number>; vl?: Record<string, number> }) || {};
     const cloudDateMap: { inv: Record<string, number>; vl: Record<string, number> } = {
       inv: { ...(localDatesVal.inv || {}) },
@@ -1844,6 +1910,9 @@ async function pullInternal(
       if (data.settings.deleted_vendor_bills) {
         cloudTombstoneVBs = mergeTombstoneLists(cloudTombstoneVBs, data.settings.deleted_vendor_bills);
       }
+      if (data.settings.deleted_customers) {
+        cloudTombstoneCusts = mergeTombstoneLists(cloudTombstoneCusts, data.settings.deleted_customers).map(normalizeCustomerName).filter(Boolean);
+      }
     }
     if (Array.isArray(data.categories)) {
       const marker = data.categories.find((c: any) => String(c?.id || '').trim() === TOMBSTONE_CATEGORY_ID);
@@ -1855,6 +1924,9 @@ async function pullInternal(
           }
           if (Array.isArray(parsed?.vb)) {
             cloudTombstoneVBs = mergeTombstoneLists(cloudTombstoneVBs, parsed.vb);
+          }
+          if (Array.isArray(parsed?.cust)) {
+            cloudTombstoneCusts = mergeTombstoneLists(cloudTombstoneCusts, parsed.cust).map(normalizeCustomerName).filter(Boolean);
           }
         } catch {}
       }
@@ -1879,8 +1951,10 @@ async function pullInternal(
 
     const mergedDelInvs = mergeTombstoneLists(Array.from(localDeletedInvSet), cloudTombstoneInvs).map(normalizeInvoiceNumber).filter(Boolean);
     const mergedDelVBs = mergeTombstoneLists(Array.from(localDeletedVBSet), cloudTombstoneVBs);
+    const mergedDelCusts = mergeTombstoneLists(Array.from(localDeletedCustSet), cloudTombstoneCusts).map(normalizeCustomerName).filter(Boolean);
     const deletedInvoiceSet = new Set<string>(mergedDelInvs);
     const deletedVendorBillsSet = new Set<string>(mergedDelVBs);
+    const deletedCustomerSet = new Set<string>(mergedDelCusts);
 
     if (mergedDelInvs.length > localDeletedInvSet.size) {
       await db.settings.put({ key: 'deleted_invoice_numbers', value: mergedDelInvs });
@@ -1888,20 +1962,34 @@ async function pullInternal(
     if (mergedDelVBs.length > localDeletedVBSet.size) {
       await db.settings.put({ key: 'deleted_vendor_bills', value: mergedDelVBs });
     }
+    if (mergedDelCusts.length > localDeletedCustSet.size) {
+      await db.settings.put({ key: 'deleted_customers', value: mergedDelCusts });
+    }
 
-    // 1. Sync Customers from Cloud FIRST (Google Sheet is Source of Truth)
-    // This guarantees all customer records exist with their local IDs before syncing Invoices & Ledgers!
+    // 1. Sync Customers from Cloud FIRST (Google Sheet Customers tab is Source of Truth)
     if (Array.isArray(data.customers)) {
-      const mergedCustomers = [...data.customers];
-      const seenCustNames = new Set(data.customers.map(c => (c.name || '').trim().toLowerCase()));
+      const mergedCustomers = data.customers.filter(
+        (c) => c && c.name && !deletedCustomerSet.has(normalizeCustomerName(c.name))
+      );
+      const seenCustNames = new Set(mergedCustomers.map(c => normalizeCustomerName(c.name)));
+      const seenCustMobiles = new Set(
+        mergedCustomers.map(c => normalizeMobileDigits(c.mobile)).filter(m => /^[6-9]\d{9}$/.test(m))
+      );
 
+      // Only backfill brand-new (post-Nov-30) non-deleted customers if Customers tab hasn't caught up yet;
+      // never resurrect deleted or historical/sample customers!
       if (Array.isArray(data.invoices)) {
         for (const inv of data.invoices) {
-          if (inv.invoiceNumber && deletedInvoiceSet.has(normalizeInvoiceNumber(inv.invoiceNumber))) continue;
+          const invNum = inv.invoiceNumber ? normalizeInvoiceNumber(inv.invoiceNumber) : '';
+          if (invNum && (deletedInvoiceSet.has(invNum) || invNum.startsWith('INV-') || (mergedCustomers.length > 0 && isHistoricalPastInvoice(invNum)))) continue;
           if (inv.customerName && !inv.customerName.includes('Walk-in') && !inv.customerName.includes('नकद')) {
-            const k = inv.customerName.trim().toLowerCase();
+            const k = normalizeCustomerName(inv.customerName);
+            const mob = normalizeMobileDigits(inv.customerMobile);
+            if (deletedCustomerSet.has(k)) continue;
+            if (/^[6-9]\d{9}$/.test(mob) && seenCustMobiles.has(mob)) continue;
             if (!seenCustNames.has(k)) {
               seenCustNames.add(k);
+              if (/^[6-9]\d{9}$/.test(mob)) seenCustMobiles.add(mob);
               mergedCustomers.push({
                 name: inv.customerName.trim(),
                 mobile: inv.customerMobile || '0000000000',
@@ -1917,9 +2005,12 @@ async function pullInternal(
 
       if (Array.isArray(data.ledgers)) {
         for (const led of data.ledgers) {
-          if (led.invoiceNumber && deletedInvoiceSet.has(normalizeInvoiceNumber(led.invoiceNumber))) continue;
+          const ledInvNum = led.invoiceNumber ? normalizeInvoiceNumber(led.invoiceNumber) : '';
+          if (ledInvNum && (deletedInvoiceSet.has(ledInvNum) || ledInvNum.startsWith('INV-'))) continue;
+          if (mergedCustomers.length > 0 && (!ledInvNum || isHistoricalPastInvoice(ledInvNum))) continue;
           if (led.customerName && !led.customerName.includes('Walk-in') && !led.customerName.includes('नकद')) {
-            const k = led.customerName.trim().toLowerCase();
+            const k = normalizeCustomerName(led.customerName);
+            if (deletedCustomerSet.has(k)) continue;
             if (!seenCustNames.has(k)) {
               seenCustNames.add(k);
               mergedCustomers.push({
@@ -2022,10 +2113,24 @@ async function pullInternal(
                 ? (exists?.createdAt || new Date(2026, 10, 27, 21, 0, 0).getTime())
                 : (exists?.createdAt || parsedCreatedAt);
 
-        // Auto-create customer if missing so all devices have identical customer records
+        // Only auto-create brand-new non-deleted customers if Customers tab hasn't synced yet
         const cMob = cloudInv.customerMobile ? String(cloudInv.customerMobile).trim() : '';
-        const cName = cloudInv.customerName ? String(cloudInv.customerName).trim().toLowerCase() : '';
-        if (cName && !customerMapByName.has(cName) && !cName.includes('walk-in') && !cName.includes('नकद')) {
+        const normMob = normalizeMobileDigits(cMob);
+        const cName = cloudInv.customerName ? normalizeCustomerName(cloudInv.customerName) : '';
+        const hasValidMob = /^[6-9]\d{9}$/.test(normMob);
+        const matchedByMob = hasValidMob
+          ? (customerMapByMobile.get(cMob) || customerMapByMobile.get(normMob))
+          : undefined;
+        if (
+          cName &&
+          !customerMapByName.has(cName) &&
+          !matchedByMob &&
+          !deletedCustomerSet.has(cName) &&
+          !isPastInvoice &&
+          !normInvNum.startsWith('INV-') &&
+          !cName.includes('walk-in') &&
+          !cName.includes('नकद')
+        ) {
           const newCust: Omit<Customer, 'id'> = {
             name: cloudInv.customerName.trim(),
             mobile: cMob || '0000000000',
@@ -2039,10 +2144,10 @@ async function pullInternal(
           const newId = await db.customers.add(newCust as any);
           const created = { ...newCust, id: newId as number };
           customerMapByName.set(cName, created);
-          if (cMob && cMob !== '0000000000') customerMapByMobile.set(cMob, created);
+          if (hasValidMob) customerMapByMobile.set(normMob, created);
         }
 
-        const matchedCust = (cMob && customerMapByMobile.get(cMob)) || (cName && customerMapByName.get(cName));
+        const matchedCust = matchedByMob || (cName && customerMapByName.get(cName));
         const resolvedCustomerId = matchedCust?.id || cloudInv.customerId || undefined;
 
         // Parse items cleanly from JSON array or itemsSummary string
@@ -2133,15 +2238,21 @@ async function pullInternal(
     if (Array.isArray(data.ledgers) && data.ledgers.length > 0) {
       const allLocalLedgers = await db.ledger.toArray();
 
-      // Auto-prune local ledgers belonging to deleted invoices + duplicate DEBIT ledgers
+      // Auto-prune local ledgers belonging to deleted/sample invoices, deleted customers, + duplicate DEBIT ledgers
       const localLedgersByInv = new Map<string, LedgerEntry[]>();
       for (const led of allLocalLedgers) {
-        if (led.id && led.invoiceNumber && deletedInvoiceSet.has(normalizeInvoiceNumber(led.invoiceNumber))) {
+        const invN = led.invoiceNumber ? normalizeInvoiceNumber(led.invoiceNumber) : '';
+        const ledCustName = normalizeCustomerName(led.customerName);
+        if (
+          led.id &&
+          ((invN && (invN.startsWith('INV-') || deletedInvoiceSet.has(invN))) ||
+            (ledCustName && deletedCustomerSet.has(ledCustName)))
+        ) {
           await db.ledger.delete(led.id);
           continue;
         }
         if (led.invoiceNumber && led.type === 'DEBIT') {
-          const n = normalizeInvoiceNumber(led.invoiceNumber);
+          const n = invN;
           const arr = localLedgersByInv.get(n) || [];
           arr.push(led);
           localLedgersByInv.set(n, arr);
@@ -2175,17 +2286,22 @@ async function pullInternal(
 
       for (const cloudLed of cleanLedgers) {
         const cleanInvNum = cloudLed.invoiceNumber ? String(cloudLed.invoiceNumber).trim() : '';
+        const normCleanInv = cleanInvNum ? normalizeInvoiceNumber(cleanInvNum) : '';
+        const cName = cloudLed.customerName ? normalizeCustomerName(cloudLed.customerName) : '';
 
-        // Skip ledger entries for deleted invoices
-        if (cleanInvNum && deletedInvoiceSet.has(normalizeInvoiceNumber(cleanInvNum))) {
+        // Skip ledger entries for sample INV- rows, deleted invoices, or deleted customers
+        if (normCleanInv && (normCleanInv.startsWith('INV-') || deletedInvoiceSet.has(normCleanInv))) {
+          continue;
+        }
+        if (cName && deletedCustomerSet.has(cName)) {
           continue;
         }
 
         const matchedInv = cleanInvNum
-          ? allLocalInvoices.find(i => (i.invoiceNumber && normalizeInvoiceNumber(i.invoiceNumber) === normalizeInvoiceNumber(cleanInvNum)))
+          ? allLocalInvoices.find(i => (i.invoiceNumber && normalizeInvoiceNumber(i.invoiceNumber) === normCleanInv))
           : undefined;
         const exactHistLedTs = cleanInvNum ? getExactHistoricalInvoiceTimestamp(cleanInvNum) : undefined;
-        const mappedLedInvTs = cleanInvNum ? cloudDateMap.inv?.[normalizeInvoiceNumber(cleanInvNum)] : undefined;
+        const mappedLedInvTs = cleanInvNum ? cloudDateMap.inv?.[normCleanInv] : undefined;
         const rawLedDate = cloudLed.dateStr || cloudLed.createdAt;
         const parsedRawLedTs = parseDateCell(rawLedDate);
         const parsedCreatedAt = exactHistLedTs !== undefined
@@ -2193,10 +2309,15 @@ async function pullInternal(
           : mappedLedInvTs !== undefined
             ? mappedLedInvTs
             : (matchedInv?.createdAt || parsedRawLedTs);
-        const cName = cloudLed.customerName ? String(cloudLed.customerName).trim().toLowerCase() : '';
 
-        // Auto-create customer from ledger if missing so all devices stay in sync
-        if (cloudLed.customerName && cloudLed.customerName.trim() && !cloudLed.customerName.includes('Walk-in') && !cloudLed.customerName.includes('नकद')) {
+        // Only auto-create brand-new non-deleted customers if Customers tab has not synced yet
+        if (
+          cName &&
+          !deletedCustomerSet.has(cName) &&
+          !(Array.isArray(data.customers) && data.customers.length > 0 && (!cleanInvNum || isHistoricalPastInvoice(cleanInvNum))) &&
+          !cName.includes('walk-in') &&
+          !cName.includes('नकद')
+        ) {
           const rawCName = cloudLed.customerName.trim();
           if (!customerMapByName.has(cName)) {
             const newCust: Omit<Customer, 'id'> = {
@@ -2948,15 +3069,18 @@ export function syncFullDatabaseToGoogleSheets(
       const allCategories = await getAllCategoriesForSync();
       const settingsRec = await db.settings.get('shop_settings');
       const currentSettings: ShopSettings = settingsRec?.value || initialSettings;
-      const { deletedInvoices, deletedVendorBills } = await buildTombstoneSyncData();
+      const { deletedInvoices, deletedVendorBills, deletedCustomers } = await buildTombstoneSyncData();
       const deletedInvSet = new Set(deletedInvoices);
       const deletedVBSet = new Set(deletedVendorBills);
+      const deletedCustSet = new Set(deletedCustomers);
 
       const safeInvoices = allInvoices.filter(
         (inv) => !inv.invoiceNumber || !deletedInvSet.has(normalizeInvoiceNumber(inv.invoiceNumber))
       );
       const safeLedgers = allLedgers.filter(
-        (led) => !led.invoiceNumber || !deletedInvSet.has(normalizeInvoiceNumber(led.invoiceNumber))
+        (led) =>
+          (!led.invoiceNumber || !deletedInvSet.has(normalizeInvoiceNumber(led.invoiceNumber))) &&
+          (!led.customerName || !deletedCustSet.has(normalizeCustomerName(led.customerName)))
       );
       const safeVendorLedgers = allVendorLedgers.filter(
         (vl) => !getVendorBillTombstoneKeys(vl).some((k) => deletedVBSet.has(k))
@@ -2974,10 +3098,12 @@ export function syncFullDatabaseToGoogleSheets(
         categories: allCategories,
         deletedInvoices,
         deletedVendorBills,
+        deletedCustomers,
         settings: {
           ...currentSettings,
           deleted_invoices: deletedInvoices.join(','),
-          deleted_vendor_bills: deletedVendorBills.join(',')
+          deleted_vendor_bills: deletedVendorBills.join(','),
+          deleted_customers: deletedCustomers.join(',')
         },
         timestamp: Date.now()
       };
@@ -3091,19 +3217,36 @@ export function syncCustomersToGoogleSheets(
 }
 
 /**
- * 7. DELETE CUSTOMER: Remove customer from Google Sheets immediately
+ * 7. DELETE CUSTOMER: Remove customer from Google Sheets & sync cross-device tombstones
  */
 export function deleteCustomerFromGoogleSheets(
   webhookUrl: string | undefined,
   customer: Customer,
   sheetDocumentUrl?: string
 ): Promise<boolean> {
-  return postEntityAction(webhookUrl, sheetDocumentUrl, async () => ({
-    action: 'DELETE_CUSTOMER',
-    name: customer.name || '',
-    mobile: customer.mobile || '',
-    customers: await db.customers.toArray()
-  }));
+  return postEntityAction(webhookUrl, sheetDocumentUrl, async () => {
+    const [{ deletedInvoices, deletedVendorBills, deletedCustomers }, categories, customers, settingsRec] = await Promise.all([
+      buildTombstoneSyncData(),
+      getAllCategoriesForSync(),
+      db.customers.toArray(),
+      db.settings.get('shop_settings')
+    ]);
+    const currentSettings: ShopSettings = settingsRec?.value || initialSettings;
+    return {
+      action: 'DELETE_CUSTOMER',
+      name: customer.name || '',
+      mobile: customer.mobile || '',
+      customers,
+      categories,
+      deletedCustomers,
+      settings: {
+        ...currentSettings,
+        deleted_invoices: deletedInvoices.join(','),
+        deleted_vendor_bills: deletedVendorBills.join(','),
+        deleted_customers: deletedCustomers.join(',')
+      }
+    };
+  });
 }
 
 /**

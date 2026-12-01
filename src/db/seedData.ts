@@ -5,7 +5,10 @@ import {
   getExactHistoricalInvoiceTimestamp,
   getVendorLedgerDedupKey,
   normalizeInvoiceNumber,
-  getVendorBillTombstoneKeys
+  getVendorBillTombstoneKeys,
+  INITIAL_CLEANUP_CUSTOMER_NAMES,
+  normalizeCustomerName,
+  mergeTombstoneLists
 } from '../utils/syncReconcile';
 
 export { isHistoricalPastInvoice };
@@ -56,6 +59,18 @@ export async function purgeSampleDemoDataIfPresent() {
     const itemsToDelete = await db.items.filter(it => Boolean(it.barcode && sampleBarcodes.has(it.barcode))).toArray();
     for (const it of itemsToDelete) {
       if (it.id) await db.items.delete(it.id);
+    }
+
+    // One-time cleanup for legacy demo/deleted customers requested by shop owner
+    const migrated = await db.settings.get('cleanup_demo_customers_v1');
+    if (!migrated) {
+      const existingDelCust = await db.settings.get('deleted_customers');
+      const mergedCusts = mergeTombstoneLists(
+        existingDelCust?.value || [],
+        INITIAL_CLEANUP_CUSTOMER_NAMES
+      ).map(normalizeCustomerName).filter(Boolean);
+      await db.settings.put({ key: 'deleted_customers', value: mergedCusts });
+      await db.settings.put({ key: 'cleanup_demo_customers_v1', value: true });
     }
   } catch (e) {
     console.warn('Error purging demo data:', e);
@@ -111,9 +126,10 @@ export async function healCorruptedInvoiceDates() {
 
 export async function cleanupLocalDuplicates() {
   try {
-    const [delInvRec, delVBRec] = await Promise.all([
+    const [delInvRec, delVBRec, delCustRec] = await Promise.all([
       db.settings.get('deleted_invoice_numbers'),
-      db.settings.get('deleted_vendor_bills')
+      db.settings.get('deleted_vendor_bills'),
+      db.settings.get('deleted_customers')
     ]);
     const deletedInvSet = new Set<string>(
       ((delInvRec?.value as string[]) || []).map(normalizeInvoiceNumber).filter(Boolean)
@@ -121,6 +137,19 @@ export async function cleanupLocalDuplicates() {
     const deletedVBSet = new Set<string>(
       ((delVBRec?.value as string[]) || []).map((s) => String(s).trim()).filter(Boolean)
     );
+    const deletedCustSet = new Set<string>(
+      ((delCustRec?.value as string[]) || []).map(normalizeCustomerName).filter(Boolean)
+    );
+
+    // 0. Prune tombstoned deleted customers
+    if (deletedCustSet.size > 0) {
+      const allCustomers = await db.customers.toArray();
+      for (const c of allCustomers) {
+        if (c.id && deletedCustSet.has(normalizeCustomerName(c.name))) {
+          await db.customers.delete(c.id);
+        }
+      }
+    }
 
     // 1. Prune tombstoned or duplicate db.invoices (keep newest by ID)
     const allInvs = await db.invoices.toArray();
@@ -153,11 +182,14 @@ export async function cleanupLocalDuplicates() {
       const invNum = led.invoiceNumber ? normalizeInvoiceNumber(led.invoiceNumber) : '';
       const matchInv = !invNum && led.description ? led.description.match(/बिल\s*#?([A-Za-z0-9\/\-_]+)/i) : null;
       const effectiveInv = invNum || (matchInv ? normalizeInvoiceNumber(matchInv[1]) : '');
-      if (effectiveInv && deletedInvSet.has(effectiveInv)) {
+      const cust = normalizeCustomerName(led.customerName);
+      if (
+        (effectiveInv && (effectiveInv.startsWith('INV-') || deletedInvSet.has(effectiveInv))) ||
+        (cust && deletedCustSet.has(cust))
+      ) {
         if (led.id) await db.ledger.delete(led.id);
         continue;
       }
-      const cust = (led.customerName || '').trim().toLowerCase();
       let k = '';
       if (effectiveInv && led.type === 'DEBIT') {
         k = `inv_${effectiveInv}`;

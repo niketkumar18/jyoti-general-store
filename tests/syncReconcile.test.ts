@@ -530,3 +530,35 @@ test('isHistoricalPastInvoice & exact historical invoice dates prevent Nov bills
   });
   assert.equal(k1, k2);
 });
+
+test('validateCustomerMobile requires 10-digit mobile on creation and prevents duplicates across normalization', async () => {
+  const { normalizeMobileDigits, validateCustomerMobile } = await import('../src/utils/syncReconcile.ts');
+
+  assert.equal(normalizeMobileDigits('+91 85798 81958'), '8579881958');
+  assert.equal(normalizeMobileDigits('08579881958'), '8579881958');
+
+  const existing = [
+    { id: 1, name: 'मनीष झा', mobile: '8579881958' },
+    { id: 2, name: 'भिट्ठा वाली', mobile: '-' }
+  ];
+
+  // Blank or dummy mobile rejected on create
+  assert.equal(validateCustomerMobile({ mobile: '', existingCustomers: existing, isEdit: false }).ok, false);
+  assert.equal(validateCustomerMobile({ mobile: '0000000000', existingCustomers: existing, isEdit: false }).ok, false);
+  assert.equal(validateCustomerMobile({ mobile: '12345', existingCustomers: existing, isEdit: false }).ok, false);
+
+  // Duplicate mobile rejected even with +91 prefix
+  const dupRes = validateCustomerMobile({ mobile: '+91 8579881958', existingCustomers: existing, isEdit: false });
+  assert.equal(dupRes.ok, false);
+  assert.ok(dupRes.error?.includes('मनीष झा'));
+
+  // Same customer editing their own number is allowed
+  const selfEdit = validateCustomerMobile({ mobile: '8579881958', existingCustomers: existing, excludeId: 1, isEdit: true });
+  assert.equal(selfEdit.ok, true);
+  assert.equal(selfEdit.mobile, '8579881958');
+
+  // New unique valid 10-digit number allowed
+  const okNew = validateCustomerMobile({ mobile: '9911223344', existingCustomers: existing, isEdit: false });
+  assert.equal(okNew.ok, true);
+  assert.equal(okNew.mobile, '9911223344');
+});

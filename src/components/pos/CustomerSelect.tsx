@@ -3,7 +3,8 @@ import { User, UserPlus, Phone, Search, X } from 'lucide-react';
 import type { Customer } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
-import { syncCustomersToGoogleSheets } from '../../utils/googleSheetsSync';
+import { syncCustomersToGoogleSheets, unrecordDeletedCustomerName } from '../../utils/googleSheetsSync';
+import { validateCustomerMobile } from '../../utils/syncReconcile';
 import { CreditBadge } from '../common/CreditBadge';
 import { formatCurrency } from '../../utils/formatters';
 import { db } from '../../db';
@@ -28,6 +29,7 @@ export const CustomerSelect: React.FC<CustomerSelectProps> = ({
   const [showQuickAdd, setShowQuickAdd] = useState(false);
   const [newCustName, setNewCustName] = useState('');
   const [newCustMobile, setNewCustMobile] = useState('');
+  const [quickAddError, setQuickAddError] = useState<string | null>(null);
 
   const filteredCustomers = customers.filter(
     (c) =>
@@ -37,11 +39,27 @@ export const CustomerSelect: React.FC<CustomerSelectProps> = ({
 
   const handleQuickAddCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCustName.trim()) return;
+    setQuickAddError(null);
+    if (!newCustName.trim()) {
+      setQuickAddError('कृपया ग्राहक का नाम दर्ज करें');
+      return;
+    }
+
+    const mobileCheck = validateCustomerMobile({
+      mobile: newCustMobile,
+      existingCustomers: customers,
+      isEdit: false
+    });
+    if (!mobileCheck.ok) {
+      setQuickAddError(mobileCheck.error || 'अमान्य मोबाइल नंबर');
+      return;
+    }
+
+    await unrecordDeletedCustomerName(newCustName.trim());
 
     const newCustomerData: Omit<Customer, 'id'> = {
       name: newCustName.trim(),
-      mobile: newCustMobile.trim() || '0000000000',
+      mobile: mobileCheck.mobile,
       creditLimit: 2000,
       currentBalance: 0,
       riskLevel: 'safe',
@@ -227,25 +245,36 @@ export const CustomerSelect: React.FC<CustomerSelectProps> = ({
                   <div className="text-xs font-bold text-slate-700">
                     {language === 'hi' ? 'नया ग्राहक विवरण:' : 'New Customer Details:'}
                   </div>
+                  {quickAddError && (
+                    <div className="p-2 bg-rose-50 border border-rose-200 rounded-lg text-[11px] font-bold text-rose-700">
+                      ⚠️ {quickAddError}
+                    </div>
+                  )}
                   <input
                     type="text"
                     required
                     placeholder={language === 'hi' ? 'ग्राहक का नाम *' : 'Customer Name *'}
                     value={newCustName}
-                    onChange={(e) => setNewCustName(e.target.value)}
+                    onChange={(e) => { setNewCustName(e.target.value); setQuickAddError(null); }}
                     className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-sm"
                   />
                   <input
                     type="tel"
-                    placeholder={language === 'hi' ? '10 अंकों का मोबाइल नंबर' : '10-digit mobile number'}
+                    inputMode="numeric"
+                    maxLength={10}
+                    required
+                    placeholder={language === 'hi' ? '10 अंकों का मोबाइल नंबर *' : '10-digit mobile number *'}
                     value={newCustMobile}
-                    onChange={(e) => setNewCustMobile(e.target.value)}
-                    className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-sm"
+                    onChange={(e) => {
+                      setNewCustMobile(e.target.value.replace(/\D/g, '').slice(0, 10));
+                      setQuickAddError(null);
+                    }}
+                    className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-sm font-mono"
                   />
                   <div className="flex gap-2 pt-1">
                     <button
                       type="button"
-                      onClick={() => setShowQuickAdd(false)}
+                      onClick={() => { setShowQuickAdd(false); setQuickAddError(null); }}
                       className="flex-1 py-1.5 border border-slate-300 text-slate-700 text-xs font-bold rounded-lg"
                     >
                       {language === 'hi' ? 'रद्द करें' : 'Cancel'}
