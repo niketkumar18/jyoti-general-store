@@ -593,3 +593,58 @@ test('validateCustomerMobile requires 10-digit mobile on creation and prevents d
   const deletedSet = new Set(['MJ/SL/708', 'DEN-1005', 'DEN-1006', 'MJ/SL/732']);
   assert.equal(computeManishJhaNetDue(manishInvoices, deletedSet, 5), 3973);
 });
+
+test('reconcileCustomers never deletes un-synced local customers even after 60s grace period', async () => {
+  const nowTs = 10_000_000;
+  const store = createMemoryStore<Customer>([
+    {
+      id: 1,
+      name: 'नया ग्राहक',
+      mobile: '9876500001',
+      creditLimit: 2000,
+      currentBalance: 0,
+      riskLevel: 'safe',
+      syncedToGoogle: false,
+      createdAt: nowTs - 120_000,
+      updatedAt: nowTs - 120_000
+    },
+    {
+      id: 2,
+      name: 'पुराना हटाया गया',
+      mobile: '9876500002',
+      creditLimit: 2000,
+      currentBalance: 0,
+      riskLevel: 'safe',
+      syncedToGoogle: true,
+      createdAt: nowTs - 120_000,
+      updatedAt: nowTs - 120_000
+    },
+    {
+      id: 3,
+      name: 'मनीष झा',
+      mobile: '8579881958',
+      creditLimit: 3000,
+      currentBalance: 3893,
+      riskLevel: 'danger',
+      syncedToGoogle: false,
+      createdAt: nowTs - 120_000,
+      updatedAt: nowTs - 120_000
+    }
+  ]);
+
+  await reconcileCustomers(
+    store,
+    [{ name: 'मनीष झा', mobile: '8579881958', creditLimit: 2000, currentBalance: 0, riskLevel: 'safe' }],
+    undefined,
+    nowTs
+  );
+
+  // Un-synced customer #1 must survive even though absent from cloud and >60s old
+  assert.ok(store.rows.find((c) => c.id === 1 && c.name === 'नया ग्राहक'));
+  // Already-synced customer #2 absent from cloud >60s old is pruned
+  assert.equal(store.rows.find((c) => c.id === 2), undefined);
+  // Un-synced edit on #3 is preserved against stale cloud data
+  const manish = store.rows.find((c) => c.id === 3);
+  assert.equal(manish?.creditLimit, 3000);
+  assert.equal(manish?.currentBalance, 3893);
+});

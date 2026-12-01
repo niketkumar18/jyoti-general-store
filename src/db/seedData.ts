@@ -146,7 +146,7 @@ export async function cleanupLocalDuplicates() {
     const allCustomers = await db.customers.toArray();
     const knownCustomerNames = new Set<string>();
     for (const c of allCustomers) {
-      if (c.id && deletedCustSet.has(normalizeCustomerName(c.name))) {
+      if (c.id && c.syncedToGoogle !== false && deletedCustSet.has(normalizeCustomerName(c.name))) {
         await db.customers.delete(c.id);
       } else if (c.name) {
         knownCustomerNames.add(c.name.trim());

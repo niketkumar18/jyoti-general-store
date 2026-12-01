@@ -55,6 +55,7 @@ export interface Customer {
   creditLimit: number; // Default e.g. ₹2000
   currentBalance: number; // Positive = Outstanding debt (उधार), Negative = Advance (जमा)
   riskLevel: RiskLevel; // calculated: safe (<50%), warning (50-100%), danger (>100%)
+  syncedToGoogle?: boolean;
   createdAt: number;
   updatedAt: number;
   notes?: string;

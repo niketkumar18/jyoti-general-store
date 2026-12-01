@@ -61,10 +61,10 @@ export function findUnclaimedContactMatch<
   }
 
   // 3. Mobile match ONLY when the local row has no conflicting name
-  if (targetMobile && targetMobile !== '0000000000') {
+  if (targetMobile && targetMobile !== '0000000000' && targetMobile !== '-') {
     return available.find((row) => {
-      const localMob = (row.mobile || '').trim();
-      const localName = (row.name || '').trim().toLowerCase();
+      const localMob = String(row.mobile || '').trim();
+      const localName = String(row.name || '').trim().toLowerCase();
       return localMob === targetMobile && (!localName || localName === targetName);
     });
   }
@@ -161,16 +161,20 @@ export async function reconcileCustomers(
 
     if (existing && existing.id) {
       claimedIds.add(existing.id);
-      const isLocallyFresh = Boolean(existing.updatedAt && nowTs - existing.updatedAt < 10000);
+      const isLocallyFresh = Boolean(
+        existing.syncedToGoogle === false ||
+        (existing.updatedAt && nowTs - existing.updatedAt < 10000)
+      );
       await store.update(existing.id, {
-        name: nameTrim || existing.name,
-        mobile: mobileTrim || existing.mobile,
+        name: isLocallyFresh ? existing.name : (nameTrim || existing.name),
+        mobile: isLocallyFresh ? existing.mobile : (mobileTrim || existing.mobile),
         currentBalance: isLocallyFresh
           ? existing.currentBalance
           : (cloudCust.currentBalance !== undefined ? cloudCust.currentBalance : existing.currentBalance),
-        creditLimit: cloudCust.creditLimit || existing.creditLimit,
-        riskLevel: cloudCust.riskLevel || existing.riskLevel,
-        address: cloudCust.address || existing.address,
+        creditLimit: isLocallyFresh ? existing.creditLimit : (cloudCust.creditLimit || existing.creditLimit),
+        riskLevel: isLocallyFresh ? existing.riskLevel : (cloudCust.riskLevel || existing.riskLevel),
+        address: isLocallyFresh ? existing.address : (cloudCust.address || existing.address),
+        syncedToGoogle: isLocallyFresh ? existing.syncedToGoogle : true,
         updatedAt: isLocallyFresh ? existing.updatedAt : nowTs
       });
       updatedCount++;
@@ -182,6 +186,7 @@ export async function reconcileCustomers(
         creditLimit: cloudCust.creditLimit || 2000,
         currentBalance: cloudCust.currentBalance || 0,
         riskLevel: cloudCust.riskLevel || 'safe',
+        syncedToGoogle: true,
         createdAt: nowTs,
         updatedAt: nowTs
       };
@@ -195,6 +200,7 @@ export async function reconcileCustomers(
   for (const localC of allLocal) {
     if (!localC.id) continue;
     if (claimedIds.has(localC.id)) continue;
+    if (localC.syncedToGoogle === false) continue;
     if (localC.updatedAt && nowTs - localC.updatedAt < 10000) continue;
     await store.delete(localC.id);
     if (onDeleteCustomer) await onDeleteCustomer(localC);

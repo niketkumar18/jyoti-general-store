@@ -63,6 +63,7 @@ export const CustomerSelect: React.FC<CustomerSelectProps> = ({
       creditLimit: 2000,
       currentBalance: 0,
       riskLevel: 'safe',
+      syncedToGoogle: false,
       createdAt: Date.now(),
       updatedAt: Date.now()
     };
@@ -71,7 +72,7 @@ export const CustomerSelect: React.FC<CustomerSelectProps> = ({
     const created: Customer = { ...newCustomerData, id: newId as number };
     
     if (settings.googleSheetsUrl) {
-      syncCustomersToGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl)
+      await syncCustomersToGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl)
         .catch(e => console.error('Failed to sync new customer:', e));
     }
 

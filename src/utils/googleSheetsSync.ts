@@ -1512,7 +1512,15 @@ async function pushPendingInternal(
     const allVendorLedgers = await db.vendorLedger.toArray();
     const unsyncedVendorLedgers = allVendorLedgers.filter((vl) => !vl.syncedToGoogle);
 
-    if (unsyncedInvoices.length === 0 && unsyncedLedgers.length === 0 && unsyncedVendorLedgers.length === 0) {
+    const allCustomers = await db.customers.toArray();
+    const unsyncedCustomers = allCustomers.filter((c) => c.syncedToGoogle === false);
+
+    if (
+      unsyncedInvoices.length === 0 &&
+      unsyncedLedgers.length === 0 &&
+      unsyncedVendorLedgers.length === 0 &&
+      unsyncedCustomers.length === 0
+    ) {
       return {
         success: true,
         syncedInvoices: 0,
@@ -1522,7 +1530,6 @@ async function pushPendingInternal(
     }
 
     const allItems = await db.items.toArray();
-    const allCustomers = await db.customers.toArray();
     const allVendors = await db.vendors.toArray();
     const allCategories = await getAllCategoriesForSync();
 
@@ -1606,12 +1613,12 @@ async function pushPendingInternal(
       timestamp: Date.now()
     };
 
-    const ok = await postToAppsScript(webhookUrl, payload, 12000);
+    const ok = await postToAppsScript(webhookUrl, payload, 30000);
     if (!ok) {
       throw new Error('Google Sheets में डेटा भेजने में विफल');
     }
 
-    await db.transaction('rw', [db.invoices, db.ledger, db.vendorLedger], async () => {
+    await db.transaction('rw', [db.invoices, db.ledger, db.vendorLedger, db.customers], async () => {
       for (const inv of unsyncedInvoices) {
         if (inv.id) await db.invoices.update(inv.id, { syncedToGoogle: true });
       }
@@ -1620,6 +1627,9 @@ async function pushPendingInternal(
       }
       for (const vl of unsyncedVendorLedgers) {
         if (vl.id) await db.vendorLedger.update(vl.id, { syncedToGoogle: true });
+      }
+      for (const c of unsyncedCustomers) {
+        if (c.id) await db.customers.update(c.id, { syncedToGoogle: true });
       }
     });
 
@@ -1747,10 +1757,11 @@ export async function repairCustomerLinks(options?: {
           knownCustomerNames.add(c.name.trim());
         }
         const mobDigits = normalizeMobileDigits(c.mobile);
+        const mobRaw = String(c.mobile || '').trim();
         if (/^[6-9]\d{9}$/.test(mobDigits)) {
           custByMobile.set(mobDigits, c);
-        } else if (c.mobile && c.mobile !== '0000000000') {
-          custByMobile.set(c.mobile.trim(), c);
+        } else if (mobRaw && mobRaw !== '0000000000' && mobRaw !== '-') {
+          custByMobile.set(mobRaw, c);
         }
       }
     }
@@ -1874,7 +1885,8 @@ export async function repairCustomerLinks(options?: {
  */
 async function pullInternal(
   webhookUrl: string,
-  sheetDocumentUrl?: string
+  sheetDocumentUrl?: string,
+  options?: { clearLocalFirst?: boolean }
 ): Promise<{
   success: boolean;
   isLegacyScript?: boolean;
@@ -1903,7 +1915,7 @@ async function pullInternal(
     const sheetId = extractSheetId(sheetDocumentUrl) || '';
     const fetchUrl = `${webhookUrl.trim()}${webhookUrl.includes('?') ? '&' : '?'}action=PULL&sheetId=${encodeURIComponent(sheetId)}&_t=${Date.now()}`;
 
-    const resp = await fetchWithTimeout(fetchUrl, {}, 12000);
+    const resp = await fetchWithTimeout(fetchUrl, {}, 35000);
     if (!resp.ok) {
       if (resp.status === 403) {
         throw new Error('Google Apps Script अनुमति त्रुटि (HTTP 403): कृपया Apps Script में "Who has access" को "Anyone" चुनें।');
@@ -1938,6 +1950,15 @@ async function pullInternal(
 
     if (data.status !== 'success') {
       throw new Error(data.error || 'Google Sheets से डेटा प्राप्त करने में त्रुटि');
+    }
+
+    if (options?.clearLocalFirst) {
+      await db.items.clear();
+      await db.customers.clear();
+      await db.vendors.clear();
+      await db.invoices.clear();
+      await db.ledger.clear();
+      await db.vendorLedger.clear();
     }
 
     let newInvoicesCount = 0;
@@ -2011,9 +2032,17 @@ async function pullInternal(
     const mergedDelInvs = mergeTombstoneLists(Array.from(localDeletedInvSet), cloudTombstoneInvs).map(normalizeInvoiceNumber).filter(Boolean);
     const mergedDelVBs = mergeTombstoneLists(Array.from(localDeletedVBSet), cloudTombstoneVBs);
     const mergedDelCusts = mergeTombstoneLists(Array.from(localDeletedCustSet), cloudTombstoneCusts).map(normalizeCustomerName).filter(Boolean);
+    const unsyncedLocalCustNames = new Set(
+      (await db.customers.toArray())
+        .filter((c) => c.syncedToGoogle === false)
+        .map((c) => normalizeCustomerName(c.name))
+        .filter(Boolean)
+    );
     const deletedInvoiceSet = new Set<string>(mergedDelInvs);
     const deletedVendorBillsSet = new Set<string>(mergedDelVBs);
-    const deletedCustomerSet = new Set<string>(mergedDelCusts);
+    const deletedCustomerSet = new Set<string>(
+      mergedDelCusts.filter((n) => !unsyncedLocalCustNames.has(n))
+    );
 
     if (mergedDelInvs.length > localDeletedInvSet.size) {
       await db.settings.put({ key: 'deleted_invoice_numbers', value: mergedDelInvs });
@@ -2124,7 +2153,8 @@ async function pullInternal(
           customerMapByName.set(c.name.trim().toLowerCase(), c);
           knownCustomerNames.add(c.name.trim());
         }
-        if (c.mobile && c.mobile !== '0000000000') customerMapByMobile.set(c.mobile.trim(), c);
+        const mobRaw = String(c.mobile || '').trim();
+        if (mobRaw && mobRaw !== '0000000000' && mobRaw !== '-') customerMapByMobile.set(mobRaw, c);
       }
     });
 
@@ -2823,7 +2853,7 @@ async function pullInternal(
           customers: await db.customers.toArray(),
           timestamp: Date.now()
         },
-        8000
+        25000
       ).catch(() => false);
     }
 
@@ -2945,7 +2975,7 @@ export async function setupGoogleSheetTemplate(
   try {
     const sheetId = extractSheetId(sheetDocumentUrl) || '';
     const getUrl = `${webhookUrl.trim()}${webhookUrl.includes('?') ? '&' : '?'}action=SETUP_TEMPLATE&sheetId=${encodeURIComponent(sheetId)}&_t=${Date.now()}`;
-    const resp = await fetchWithTimeout(getUrl, {}, 12000);
+    const resp = await fetchWithTimeout(getUrl, {}, 30000);
     if (resp.ok) {
       const data = await resp.json().catch(() => null);
       if (data && data.status === 'success') {
@@ -2967,7 +2997,7 @@ export async function setupGoogleSheetTemplate(
     const ok = await postToAppsScript(
       webhookUrl,
       { action: 'SETUP_TEMPLATE', sheetId: extractSheetId(sheetDocumentUrl), timestamp: Date.now() },
-      12000
+      30000
     );
     if (!ok) {
       throw new Error('Google Sheet टेम्पलेट बनाने में विफल');
@@ -2994,16 +3024,8 @@ export function forceCloudResetFromGoogleSheets(
 ): Promise<{ success: boolean; message: string; sheetUrl?: string }> {
   return runSerializedSync(async () => {
     try {
-      // 1. Wipe local stores to eliminate old fake sample items / customers / vendors
-      await db.items.clear();
-      await db.customers.clear();
-      await db.vendors.clear();
-      await db.invoices.clear();
-      await db.ledger.clear();
-      await db.vendorLedger.clear();
-
-      // 2. Fresh pull from Google Sheets
-      const pullRes = await pullInternal(webhookUrl, sheetDocumentUrl);
+      // Fresh pull from Google Sheets; clearLocalFirst wipes local stores ONLY after cloud fetch succeeds
+      const pullRes = await pullInternal(webhookUrl, sheetDocumentUrl, { clearLocalFirst: true });
       if (!pullRes.success) {
         throw new Error(pullRes.message);
       }
@@ -3087,7 +3109,7 @@ export function cleanDuplicatesInGoogleSheets(
       // 2. Trigger Apps Script to cleanup duplicate rows in Google Sheet
       const sheetId = extractSheetId(sheetDocumentUrl) || '';
       const cleanUrl = `${webhookUrl.trim()}${webhookUrl.includes('?') ? '&' : '?'}action=CLEAN_DUPLICATES&sheetId=${encodeURIComponent(sheetId)}&_t=${Date.now()}`;
-      const resp = await fetchWithTimeout(cleanUrl, {}, 15000).catch(() => null);
+      const resp = await fetchWithTimeout(cleanUrl, {}, 30000).catch(() => null);
       if (resp && resp.ok) {
         const data = await resp.json().catch(() => null);
         if (data && data.status === 'success') {
@@ -3102,7 +3124,7 @@ export function cleanDuplicatesInGoogleSheets(
       const ok = await postToAppsScript(
         webhookUrl,
         { action: 'CLEAN_DUPLICATES', sheetId: extractSheetId(sheetDocumentUrl), timestamp: Date.now() },
-        15000
+        30000
       );
       if (ok) {
         return {
@@ -3212,12 +3234,12 @@ export function syncFullDatabaseToGoogleSheets(
         timestamp: Date.now()
       };
 
-      const ok = await postToAppsScript(webhookUrl, payload, 15000);
+      const ok = await postToAppsScript(webhookUrl, payload, 35000);
       if (!ok) {
         throw new Error('Google Sheets में पूर्ण डेटा सिंक करने में विफल');
       }
 
-      await db.transaction('rw', [db.invoices, db.ledger, db.vendorLedger], async () => {
+      await db.transaction('rw', [db.invoices, db.ledger, db.vendorLedger, db.customers], async () => {
         for (const inv of allInvoices) {
           if (inv.id) await db.invoices.update(inv.id, { syncedToGoogle: true });
         }
@@ -3226,6 +3248,9 @@ export function syncFullDatabaseToGoogleSheets(
         }
         for (const vl of allVendorLedgers) {
           if (vl.id) await db.vendorLedger.update(vl.id, { syncedToGoogle: true });
+        }
+        for (const c of allCustomers) {
+          if (c.id) await db.customers.update(c.id, { syncedToGoogle: true });
         }
       });
 
@@ -3253,7 +3278,8 @@ export function syncFullDatabaseToGoogleSheets(
 function postEntityAction(
   webhookUrl: string | undefined,
   sheetDocumentUrl: string | undefined,
-  buildPayload: () => Promise<Record<string, any>>
+  buildPayload: () => Promise<Record<string, any>>,
+  onSuccess?: () => Promise<void>
 ): Promise<boolean> {
   if (!webhookUrl) return Promise.resolve(false);
   const check = validateWebhookUrl(webhookUrl);
@@ -3261,15 +3287,19 @@ function postEntityAction(
   return runSerializedSync(async () => {
     try {
       const extra = await buildPayload();
-      return await postToAppsScript(
+      const ok = await postToAppsScript(
         webhookUrl,
         {
           sheetId: extractSheetId(sheetDocumentUrl),
           timestamp: Date.now(),
           ...extra
         },
-        12000
+        30000
       );
+      if (ok && onSuccess) {
+        await onSuccess();
+      }
+      return ok;
     } catch (err) {
       console.error('Entity sync failed:', err);
       return false;
@@ -3314,10 +3344,41 @@ export function syncCustomersToGoogleSheets(
   webhookUrl?: string,
   sheetDocumentUrl?: string
 ): Promise<boolean> {
-  return postEntityAction(webhookUrl, sheetDocumentUrl, async () => ({
-    action: 'SYNC_CUSTOMERS',
-    customers: await db.customers.toArray()
-  }));
+  let pushedIds: number[] = [];
+  return postEntityAction(
+    webhookUrl,
+    sheetDocumentUrl,
+    async () => {
+      const [customers, categories, tombstones, settingsRec] = await Promise.all([
+        db.customers.toArray(),
+        getAllCategoriesForSync(),
+        buildTombstoneSyncData(),
+        db.settings.get('shop_settings')
+      ]);
+      pushedIds = customers.map((c) => c.id).filter((id): id is number => Boolean(id));
+      const currentSettings: ShopSettings = settingsRec?.value || initialSettings;
+      return {
+        action: 'SYNC_CUSTOMERS',
+        customers,
+        categories,
+        deletedCustomers: tombstones.deletedCustomers,
+        settings: {
+          ...currentSettings,
+          deleted_invoices: tombstones.deletedInvoices.join(','),
+          deleted_vendor_bills: tombstones.deletedVendorBills.join(','),
+          deleted_customers: tombstones.deletedCustomers.join(',')
+        }
+      };
+    },
+    async () => {
+      if (pushedIds.length === 0) return;
+      await db.transaction('rw', db.customers, async () => {
+        for (const id of pushedIds) {
+          await db.customers.update(id, { syncedToGoogle: true });
+        }
+      });
+    }
+  );
 }
 
 /**

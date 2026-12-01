@@ -14,14 +14,14 @@ import {
   Edit,
   Trash2
 } from 'lucide-react';
-import type { Customer, Invoice, InvoiceItem } from '../../types';
+import type { Customer, Invoice, InvoiceItem, LedgerEntry } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
 import { db } from '../../db';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { CreditBadge } from '../common/CreditBadge';
 import { openWhatsAppReminder } from '../../utils/whatsapp';
-import { matchesCustomerLedgerEntry, resolveCustomerAlias } from '../../utils/syncReconcile';
+import { matchesCustomerLedgerEntry, normalizeCustomerName, normalizeMobileDigits, resolveCustomerAlias } from '../../utils/syncReconcile';
 import { ReceivePaymentModal } from './ReceivePaymentModal';
 import { InvoiceViewModal } from '../bill/InvoiceViewModal';
 import { CustomerBillEditModal } from '../bill/CustomerBillEditModal';
@@ -69,17 +69,34 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
       if (!customer) return [];
       const all = await db.invoices.toArray();
       const cId = customer.id;
-      const cName = customer.name ? customer.name.trim().toLowerCase() : '';
-      const knownSet = customer.name ? new Set([customer.name.trim()]) : undefined;
-      const cMob = customer.mobile ? customer.mobile.trim() : '';
+      const cName = normalizeCustomerName(customer.name);
+      const knownSet = customer.name ? new Set([String(customer.name).trim()]) : undefined;
+      const cMobRaw = String(customer.mobile || '').trim();
+      const cMobDigits = normalizeMobileDigits(cMobRaw);
 
       const matched = all.filter(inv => {
         if (cId && inv.customerId && inv.customerId === cId) return true;
         if (cName && inv.customerName) {
-          const aliased = resolveCustomerAlias(inv.customerName, knownSet).trim().toLowerCase();
+          const aliased = normalizeCustomerName(resolveCustomerAlias(inv.customerName, knownSet));
           if (aliased === cName) return true;
         }
-        if (cMob && inv.customerMobile && inv.customerMobile.trim() === cMob && cMob !== '0000000000') return true;
+        const invMobRaw = String(inv.customerMobile || '').trim();
+        const invMobDigits = normalizeMobileDigits(invMobRaw);
+        if (
+          /^[6-9]\d{9}$/.test(cMobDigits) &&
+          /^[6-9]\d{9}$/.test(invMobDigits) &&
+          invMobDigits === cMobDigits
+        ) {
+          return true;
+        }
+        if (
+          cMobRaw &&
+          cMobRaw !== '0000000000' &&
+          cMobRaw !== '-' &&
+          invMobRaw === cMobRaw
+        ) {
+          return true;
+        }
         return false;
       });
 
@@ -515,8 +532,18 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
                     })
                   ) : (
                     <tr>
-                      <td colSpan={5} className="text-center py-10 text-slate-400 text-xs">
-                        कोई पूर्व खाता लेन-देन उपलब्ध नहीं है।
+                      <td colSpan={5} className="text-center py-10 text-slate-400 text-xs space-y-2">
+                        <div>कोई पूर्व उधार/जमा खाता लेन-देन उपलब्ध नहीं है।</div>
+                        {uniqueInvoices.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('INVOICES')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl font-bold text-xs cursor-pointer transition-all"
+                          >
+                            <Receipt className="w-3.5 h-3.5" />
+                            <span>इस ग्राहक के {uniqueInvoices.length} खरीद बिल उपलब्ध हैं — सभी बिल देखें →</span>
+                          </button>
+                        )}
                       </td>
                     </tr>
                   )}
@@ -559,10 +586,10 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
 
                         <td className="p-2.5 sm:p-3 align-top">
                           <div className="text-xs font-semibold text-slate-800">
-                            {inv.items.length} आइटम्स:
+                            {(Array.isArray(inv.items) ? inv.items : []).length} आइटम्स:
                           </div>
                           <div className="flex flex-wrap gap-1 mt-1">
-                            {inv.items.map((it, idx) => (
+                            {(Array.isArray(inv.items) ? inv.items : []).map((it, idx) => (
                               <span
                                 key={idx}
                                 className="inline-block bg-slate-100 text-slate-800 text-[10px] px-2 py-0.5 rounded font-medium"

@@ -81,6 +81,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
         creditLimit: limitNum,
         riskLevel: risk,
         notes: notes.trim(),
+        syncedToGoogle: false,
         updatedAt: Date.now()
       });
     } else {
@@ -93,6 +94,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
         currentBalance: 0,
         riskLevel: 'safe',
         notes: notes.trim(),
+        syncedToGoogle: false,
         createdAt: Date.now(),
         updatedAt: Date.now()
       };
@@ -100,7 +102,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
     }
 
     if (settings.googleSheetsUrl) {
-      syncCustomersToGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl)
+      await syncCustomersToGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl)
         .catch(e => console.error('Failed to sync customer to Google Sheets:', e));
     }
 
