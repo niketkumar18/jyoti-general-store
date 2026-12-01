@@ -43,6 +43,7 @@ import { CalculatorModal } from '../common/CalculatorModal';
 import { CustomerLedgerModal } from '../khata/CustomerLedgerModal';
 import { VendorLedgerModal } from '../khata/VendorLedgerModal';
 import { InvoiceViewModal } from '../bill/InvoiceViewModal';
+import { CustomerBillEditModal } from '../bill/CustomerBillEditModal';
 
 interface DashboardScreenProps {
   onNavigate: (tab: ActiveTab) => void;
@@ -64,6 +65,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
   const [selectedCustomerForLedger, setSelectedCustomerForLedger] = useState<Customer | null>(null);
   const [selectedVendorForLedger, setSelectedVendorForLedger] = useState<Vendor | null>(null);
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
+  const [invoiceToEdit, setInvoiceToEdit] = useState<Invoice | null>(null);
 
   // Live queries
   const invoices = useLiveQuery(() => db.invoices.toArray()) || [];
@@ -943,13 +945,36 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
         <InvoiceViewModal
           isOpen={Boolean(selectedInvoice)}
           invoice={selectedInvoice}
+          customerTotalBalance={
+            selectedInvoice.customerId
+              ? customers.find((c) => c.id === selectedInvoice.customerId)?.currentBalance
+              : undefined
+          }
           onClose={() => setSelectedInvoice(null)}
+          onEdit={() => {
+            const inv = selectedInvoice;
+            setSelectedInvoice(null);
+            setInvoiceToEdit(inv);
+          }}
           onDelete={async () => {
             if (!selectedInvoice?.id) return;
             const num = selectedInvoice.invoiceNumber || selectedInvoice.id;
             if (!window.confirm(`क्या आप वाकई बिल #${num} को हटाना चाहते हैं?\n• बिके हुए सभी सामान की मात्रा इन्वेंटरी में वापस जुड़ जाएगी।\n• ग्राहक का बकाया बैलेंस स्वतः कम हो जाएगा।`)) return;
             await deleteCustomerInvoice(selectedInvoice.id, settings);
             setSelectedInvoice(null);
+          }}
+        />
+      )}
+
+      {/* Customer Bill Edit Modal (बिल सुधार) */}
+      {invoiceToEdit && (
+        <CustomerBillEditModal
+          isOpen={Boolean(invoiceToEdit)}
+          invoice={invoiceToEdit}
+          onClose={() => setInvoiceToEdit(null)}
+          onSaved={(updated) => {
+            setInvoiceToEdit(null);
+            setSelectedInvoice(updated);
           }}
         />
       )}

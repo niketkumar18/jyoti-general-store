@@ -7,7 +7,10 @@ import {
   sanitizeVendorLedgersForSync,
   reconcileVendors,
   reconcileCustomers,
-  matchesVendorLedgerEntry
+  matchesVendorLedgerEntry,
+  normalizeInvoiceNumber,
+  getVendorBillTombstoneKeys,
+  mergeTombstoneLists
 } from './syncReconcile';
 
 export const KNOWN_CATEGORY_LABELS: Record<string, { nameHi: string; nameEn: string }> = {
@@ -48,28 +51,55 @@ export interface TwoWaySyncResult {
   message: string;
 }
 
+export const TOMBSTONE_CATEGORY_ID = '__DEN_TOMBSTONES__';
+
 export async function getDeletedInvoiceNumbers(): Promise<Set<string>> {
   try {
     const record = await db.settings.get('deleted_invoice_numbers');
     const arr: string[] = record?.value || [];
-    return new Set(arr.map(s => String(s).trim()));
+    return new Set(arr.map(s => normalizeInvoiceNumber(s)).filter(Boolean));
   } catch {
     return new Set();
   }
 }
 
 export async function recordDeletedInvoiceNumber(invoiceNumber: string): Promise<void> {
-  if (!invoiceNumber) return;
-  const num = invoiceNumber.trim();
+  const num = normalizeInvoiceNumber(invoiceNumber);
+  if (!num) return;
   try {
     const record = await db.settings.get('deleted_invoice_numbers');
-    const arr: string[] = record?.value || [];
-    if (!arr.includes(num)) {
-      arr.push(num);
-      await db.settings.put({ key: 'deleted_invoice_numbers', value: arr });
-    }
+    const merged = mergeTombstoneLists(record?.value || [], [num]).map(normalizeInvoiceNumber).filter(Boolean);
+    await db.settings.put({ key: 'deleted_invoice_numbers', value: Array.from(new Set(merged)) });
   } catch (err) {
     console.error('Failed to record deleted invoice number:', err);
+  }
+}
+
+export async function getDeletedVendorBills(): Promise<Set<string>> {
+  try {
+    const record = await db.settings.get('deleted_vendor_bills');
+    const arr: string[] = record?.value || [];
+    return new Set(arr.map(s => String(s).trim()).filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}
+
+export async function recordDeletedVendorBill(
+  keysOrEntry:
+    | string[]
+    | { vendorName?: string; type?: string; amount?: number; billNumber?: string; description?: string }
+): Promise<void> {
+  const keys = Array.isArray(keysOrEntry)
+    ? keysOrEntry
+    : getVendorBillTombstoneKeys(keysOrEntry);
+  if (keys.length === 0) return;
+  try {
+    const record = await db.settings.get('deleted_vendor_bills');
+    const merged = mergeTombstoneLists(record?.value || [], keys);
+    await db.settings.put({ key: 'deleted_vendor_bills', value: merged });
+  } catch (err) {
+    console.error('Failed to record deleted vendor bill:', err);
   }
 }
 
@@ -314,6 +344,31 @@ function doGet(e) {
     return ContentService.createTextOutput(JSON.stringify({
       status: 'success',
       message: 'All duplicate rows removed from Google Sheet successfully!'
+    })).setMimeType(ContentService.MimeType.JSON);
+  }
+
+  // 1c. DELETE INVOICE / VENDOR BILL ACTION (GET support)
+  if (action === 'DELETE_INVOICE' && e.parameter.invoiceNumber) {
+    if (ss) {
+      purgeDeletedRows(ss, [String(e.parameter.invoiceNumber).trim()], []);
+    }
+    return ContentService.createTextOutput(JSON.stringify({
+      status: 'success',
+      message: 'Invoice deleted from Google Sheet'
+    })).setMimeType(ContentService.MimeType.JSON);
+  }
+
+  if (action === 'DELETE_VENDOR_BILL' && (e.parameter.billNumber || e.parameter.vendorName)) {
+    if (ss) {
+      purgeDeletedVendorRows(ss, [{
+        vendorName: String(e.parameter.vendorName || '').trim(),
+        billNumber: String(e.parameter.billNumber || '').trim(),
+        amount: e.parameter.amount ? Number(e.parameter.amount) : undefined
+      }]);
+    }
+    return ContentService.createTextOutput(JSON.stringify({
+      status: 'success',
+      message: 'Vendor bill deleted from Google Sheet'
     })).setMimeType(ContentService.MimeType.JSON);
   }
 
@@ -890,7 +945,9 @@ function doPost(e) {
         ['gstin', 'GSTIN'],
         ['tagline', 'टैगलाइन / विवरण'],
         ['thermalPaperWidth', 'प्रिंटर पेपर साइज़ (58mm/80mm)'],
-        ['defaultCreditLimit', 'डिफ़ॉल्ट उधार सीमा (₹)']
+        ['defaultCreditLimit', 'डिफ़ॉल्ट उधार सीमा (₹)'],
+        ['deleted_invoices', 'हटाए गए बिल'],
+        ['deleted_vendor_bills', 'हटाए गए सप्लायर बिल']
       ];
       var lastRowSet = sheetSettings.getLastRow();
       var existingSetMap = {};
@@ -993,31 +1050,54 @@ function doPost(e) {
       }
     }
 
-    // 11c. DELETE INVOICE ACTION
+    // 11c. PURGE TOMBSTONED INVOICES & VENDOR BILLS DURING ANY SYNC
+    var tombstoneInvs = [];
+    if (payload.deletedInvoices && payload.deletedInvoices.length > 0) {
+      tombstoneInvs = tombstoneInvs.concat(payload.deletedInvoices);
+    }
+    if (payload.settings && payload.settings.deleted_invoices) {
+      var partsInv = String(payload.settings.deleted_invoices).split(',');
+      for (var pi = 0; pi < partsInv.length; pi++) {
+        if (String(partsInv[pi]).trim()) tombstoneInvs.push(String(partsInv[pi]).trim());
+      }
+    }
+    if (tombstoneInvs.length > 0) {
+      purgeDeletedRows(ss, tombstoneInvs);
+    }
+
+    var tombstoneVBs = [];
+    if (payload.deletedVendorBills && payload.deletedVendorBills.length > 0) {
+      tombstoneVBs = payload.deletedVendorBills;
+    } else if (payload.settings && payload.settings.deleted_vendor_bills) {
+      var partsVB = String(payload.settings.deleted_vendor_bills).split(',');
+      for (var pv = 0; pv < partsVB.length; pv++) {
+        if (String(partsVB[pv]).trim()) tombstoneVBs.push(String(partsVB[pv]).trim());
+      }
+    }
+    if (tombstoneVBs.length > 0) {
+      purgeDeletedVendorRows(ss, tombstoneVBs);
+    }
+
+    // 11d. DELETE INVOICE ACTION
     if (payload.action === 'DELETE_INVOICE' && payload.invoiceNumber) {
-      var sheetInvoicesDel = ss.getSheetByName('Invoices');
-      var sheetLedgerDel = ss.getSheetByName('Ledger');
       var targetNumDel = String(payload.invoiceNumber).trim();
-      if (sheetInvoicesDel && sheetInvoicesDel.getLastRow() > 1) {
-        var invDataDel = sheetInvoicesDel.getRange(2, 2, sheetInvoicesDel.getLastRow() - 1, 1).getValues();
-        for (var di = invDataDel.length - 1; di >= 0; di--) {
-          if (String(invDataDel[di][0] || '').trim() === targetNumDel) {
-            sheetInvoicesDel.deleteRow(di + 2);
-          }
-        }
-      }
-      if (sheetLedgerDel && sheetLedgerDel.getLastRow() > 1) {
-        var ledDataDel = sheetLedgerDel.getRange(2, 6, sheetLedgerDel.getLastRow() - 1, 1).getValues();
-        for (var dl = ledDataDel.length - 1; dl >= 0; dl--) {
-          if (String(ledDataDel[dl][0] || '').trim() === targetNumDel) {
-            sheetLedgerDel.deleteRow(dl + 2);
-          }
-        }
-      }
-      SpreadsheetApp.flush();
+      purgeDeletedRows(ss, [targetNumDel]);
       return ContentService.createTextOutput(JSON.stringify({
         status: 'success',
         message: 'Invoice #' + targetNumDel + ' deleted from Google Sheet'
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // 11e. DELETE VENDOR BILL ACTION
+    if (payload.action === 'DELETE_VENDOR_BILL') {
+      purgeDeletedVendorRows(ss, [{
+        vendorName: payload.vendorName || '',
+        billNumber: payload.billNumber || '',
+        amount: payload.amount
+      }]);
+      return ContentService.createTextOutput(JSON.stringify({
+        status: 'success',
+        message: 'Vendor bill deleted from Google Sheet'
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -1045,6 +1125,76 @@ function doPost(e) {
       try { lock.releaseLock(); } catch (errL) {}
     }
   }
+}
+
+function purgeDeletedRows(ss, invoiceNumbers) {
+  if (!ss || !invoiceNumbers || invoiceNumbers.length === 0) return;
+  var delMap = {};
+  for (var i = 0; i < invoiceNumbers.length; i++) {
+    var k = String(invoiceNumbers[i] || '').trim().toUpperCase();
+    if (k) delMap[k] = true;
+  }
+  var sheetInvoicesDel = ss.getSheetByName('Invoices');
+  if (sheetInvoicesDel && sheetInvoicesDel.getLastRow() > 1) {
+    var invDataDel = sheetInvoicesDel.getRange(2, 2, sheetInvoicesDel.getLastRow() - 1, 1).getValues();
+    for (var di = invDataDel.length - 1; di >= 0; di--) {
+      if (delMap[String(invDataDel[di][0] || '').trim().toUpperCase()]) {
+        sheetInvoicesDel.deleteRow(di + 2);
+      }
+    }
+  }
+  var sheetLedgerDel = ss.getSheetByName('Ledger');
+  if (sheetLedgerDel && sheetLedgerDel.getLastRow() > 1) {
+    var ledDataDel = sheetLedgerDel.getRange(2, 6, sheetLedgerDel.getLastRow() - 1, 1).getValues();
+    for (var dl = ledDataDel.length - 1; dl >= 0; dl--) {
+      if (delMap[String(ledDataDel[dl][0] || '').trim().toUpperCase()]) {
+        sheetLedgerDel.deleteRow(dl + 2);
+      }
+    }
+  }
+  SpreadsheetApp.flush();
+}
+
+function purgeDeletedVendorRows(ss, keysOrTargets) {
+  if (!ss || !keysOrTargets || keysOrTargets.length === 0) return;
+  var sheetVLDel = ss.getSheetByName('VendorLedger');
+  if (!sheetVLDel || sheetVLDel.getLastRow() <= 1) return;
+  var dataVL = sheetVLDel.getRange(2, 1, sheetVLDel.getLastRow() - 1, 9).getValues();
+  var keySet = {};
+  var targets = [];
+  for (var i = 0; i < keysOrTargets.length; i++) {
+    var item = keysOrTargets[i];
+    if (typeof item === 'string') {
+      keySet[String(item).trim()] = true;
+    } else if (item && typeof item === 'object') {
+      targets.push(item);
+    }
+  }
+  for (var dv = dataVL.length - 1; dv >= 0; dv--) {
+    var row = dataVL[dv];
+    var vName = String(row[1] || '').trim().toLowerCase();
+    var vType = String(row[2] || '').indexOf('खरीद') > -1 ? 'PURCHASE' : 'PAYMENT';
+    var vAmt = Number(row[3]) || 0;
+    var vBill = String(row[6] || '').trim().toUpperCase();
+    var vDesc = String(row[7] || '').trim();
+    var shouldDelete = false;
+    if (vBill && keySet['VB:' + vName + ':' + vBill]) shouldDelete = true;
+    if (keySet['VB_AMT:' + vName + ':' + vType + ':' + vAmt + ':' + vDesc]) shouldDelete = true;
+    for (var t = 0; t < targets.length && !shouldDelete; t++) {
+      var tgt = targets[t];
+      var tVend = String(tgt.vendorName || '').trim().toLowerCase();
+      var tBill = String(tgt.billNumber || '').trim().toUpperCase();
+      if (tBill && vBill === tBill && (!tVend || vName === tVend)) {
+        shouldDelete = true;
+      } else if (!tBill && tVend && vName === tVend && tgt.amount !== undefined && vAmt === Number(tgt.amount)) {
+        shouldDelete = true;
+      }
+    }
+    if (shouldDelete) {
+      sheetVLDel.deleteRow(dv + 2);
+    }
+  }
+  SpreadsheetApp.flush();
 }
 
 /**
@@ -1191,11 +1341,36 @@ export function validateWebhookUrl(url?: string): { valid: boolean; error?: stri
 export async function getAllCategoriesForSync(): Promise<ProductCategory[]> {
   try {
     const record = await db.settings.get('custom_categories');
-    const customList: ProductCategory[] = record?.value || [];
-    return [...DEFAULT_CATEGORIES, ...customList];
+    const customList: ProductCategory[] = (record?.value || []).filter(
+      (c: ProductCategory) => Boolean(c && c.id && !String(c.id).startsWith('__DEN_'))
+    );
+    const list: ProductCategory[] = [...DEFAULT_CATEGORIES, ...customList];
+    const [delInv, delVB] = await Promise.all([
+      getDeletedInvoiceNumbers(),
+      getDeletedVendorBills()
+    ]);
+    if (delInv.size > 0 || delVB.size > 0) {
+      list.push({
+        id: TOMBSTONE_CATEGORY_ID,
+        nameHi: 'SYSTEM_DELETED_RECORDS',
+        nameEn: JSON.stringify({ inv: Array.from(delInv), vb: Array.from(delVB) }),
+        isDefault: false
+      });
+    }
+    return list;
   } catch (err) {
     return DEFAULT_CATEGORIES;
   }
+}
+
+async function buildTombstoneSyncData() {
+  const [delInvSet, delVBSet] = await Promise.all([
+    getDeletedInvoiceNumbers(),
+    getDeletedVendorBills()
+  ]);
+  const deletedInvoices = Array.from(delInvSet);
+  const deletedVendorBills = Array.from(delVBSet);
+  return { deletedInvoices, deletedVendorBills };
 }
 
 /**
@@ -1280,18 +1455,37 @@ async function pushPendingInternal(
 
     const settingsRec = await db.settings.get('shop_settings');
     const currentSettings: ShopSettings = settingsRec?.value || initialSettings;
+    const { deletedInvoices, deletedVendorBills } = await buildTombstoneSyncData();
+    const deletedInvSet = new Set(deletedInvoices);
+    const deletedVBSet = new Set(deletedVendorBills);
+
+    const safeUnsyncedInvoices = uniqueUnsyncedInvoices.filter(
+      (inv) => !inv.invoiceNumber || !deletedInvSet.has(normalizeInvoiceNumber(inv.invoiceNumber))
+    );
+    const safeUnsyncedLedgers = uniqueUnsyncedLedgers.filter(
+      (led) => !led.invoiceNumber || !deletedInvSet.has(normalizeInvoiceNumber(led.invoiceNumber))
+    );
+    const safeUnsyncedVendorLedgers = uniqueUnsyncedVendorLedgers.filter(
+      (vl) => !getVendorBillTombstoneKeys(vl).some((k) => deletedVBSet.has(k))
+    );
 
     const payload = {
       action: 'SYNC_PENDING',
       sheetId: extractSheetId(sheetDocumentUrl),
-      invoices: uniqueUnsyncedInvoices,
-      ledgers: uniqueUnsyncedLedgers,
-      vendorLedgers: sanitizeVendorLedgersForSync(uniqueUnsyncedVendorLedgers),
+      invoices: safeUnsyncedInvoices,
+      ledgers: safeUnsyncedLedgers,
+      vendorLedgers: sanitizeVendorLedgersForSync(safeUnsyncedVendorLedgers),
       items: allItems,
       customers: allCustomers,
       vendors: allVendors,
       categories: allCategories,
-      settings: currentSettings,
+      deletedInvoices,
+      deletedVendorBills,
+      settings: {
+        ...currentSettings,
+        deleted_invoices: deletedInvoices.join(','),
+        deleted_vendor_bills: deletedVendorBills.join(',')
+      },
       timestamp: Date.now()
     };
 
@@ -1585,6 +1779,47 @@ async function pullInternal(
     let updatedItemsCount = 0;
     let updatedVendorsCount = 0;
 
+    // 0. Merge Cloud Tombstones (Settings + Categories marker) with Local Tombstones FIRST
+    const localDeletedInvSet = await getDeletedInvoiceNumbers();
+    const localDeletedVBSet = await getDeletedVendorBills();
+    let cloudTombstoneInvs: string[] = [];
+    let cloudTombstoneVBs: string[] = [];
+
+    if (data.settings && typeof data.settings === 'object') {
+      if (data.settings.deleted_invoices) {
+        cloudTombstoneInvs = mergeTombstoneLists(cloudTombstoneInvs, data.settings.deleted_invoices).map(normalizeInvoiceNumber).filter(Boolean);
+      }
+      if (data.settings.deleted_vendor_bills) {
+        cloudTombstoneVBs = mergeTombstoneLists(cloudTombstoneVBs, data.settings.deleted_vendor_bills);
+      }
+    }
+    if (Array.isArray(data.categories)) {
+      const marker = data.categories.find((c: any) => String(c?.id || '').trim() === TOMBSTONE_CATEGORY_ID);
+      if (marker && marker.nameEn) {
+        try {
+          const parsed = JSON.parse(String(marker.nameEn));
+          if (Array.isArray(parsed?.inv)) {
+            cloudTombstoneInvs = mergeTombstoneLists(cloudTombstoneInvs, parsed.inv).map(normalizeInvoiceNumber).filter(Boolean);
+          }
+          if (Array.isArray(parsed?.vb)) {
+            cloudTombstoneVBs = mergeTombstoneLists(cloudTombstoneVBs, parsed.vb);
+          }
+        } catch {}
+      }
+    }
+
+    const mergedDelInvs = mergeTombstoneLists(Array.from(localDeletedInvSet), cloudTombstoneInvs).map(normalizeInvoiceNumber).filter(Boolean);
+    const mergedDelVBs = mergeTombstoneLists(Array.from(localDeletedVBSet), cloudTombstoneVBs);
+    const deletedInvoiceSet = new Set<string>(mergedDelInvs);
+    const deletedVendorBillsSet = new Set<string>(mergedDelVBs);
+
+    if (mergedDelInvs.length > localDeletedInvSet.size) {
+      await db.settings.put({ key: 'deleted_invoice_numbers', value: mergedDelInvs });
+    }
+    if (mergedDelVBs.length > localDeletedVBSet.size) {
+      await db.settings.put({ key: 'deleted_vendor_bills', value: mergedDelVBs });
+    }
+
     // 1. Sync Customers from Cloud FIRST (Google Sheet is Source of Truth)
     // This guarantees all customer records exist with their local IDs before syncing Invoices & Ledgers!
     if (Array.isArray(data.customers)) {
@@ -1593,6 +1828,7 @@ async function pullInternal(
 
       if (Array.isArray(data.invoices)) {
         for (const inv of data.invoices) {
+          if (inv.invoiceNumber && deletedInvoiceSet.has(normalizeInvoiceNumber(inv.invoiceNumber))) continue;
           if (inv.customerName && !inv.customerName.includes('Walk-in') && !inv.customerName.includes('नकद')) {
             const k = inv.customerName.trim().toLowerCase();
             if (!seenCustNames.has(k)) {
@@ -1612,6 +1848,7 @@ async function pullInternal(
 
       if (Array.isArray(data.ledgers)) {
         for (const led of data.ledgers) {
+          if (led.invoiceNumber && deletedInvoiceSet.has(normalizeInvoiceNumber(led.invoiceNumber))) continue;
           if (led.customerName && !led.customerName.includes('Walk-in') && !led.customerName.includes('नकद')) {
             const k = led.customerName.trim().toLowerCase();
             if (!seenCustNames.has(k)) {
@@ -1653,7 +1890,7 @@ async function pullInternal(
     const localInvoicesByNum = new Map<string, Invoice[]>();
     for (const inv of allLocalInvoices) {
       if (inv.invoiceNumber) {
-        const n = inv.invoiceNumber.trim();
+        const n = normalizeInvoiceNumber(inv.invoiceNumber);
         const arr = localInvoicesByNum.get(n) || [];
         arr.push(inv);
         localInvoicesByNum.set(n, arr);
@@ -1671,8 +1908,6 @@ async function pullInternal(
     }
 
     if (Array.isArray(data.invoices) && data.invoices.length > 0) {
-      const deletedInvoiceSet = await getDeletedInvoiceNumbers();
-
       // Deduplicate cloud invoices by invoiceNumber (keep latest)
       const cleanCloudInvoices: any[] = [];
       const cloudInvNums = new Set<string>();
@@ -1680,8 +1915,9 @@ async function pullInternal(
         const inv = data.invoices[i];
         if (inv && inv.invoiceNumber) {
           const num = String(inv.invoiceNumber).trim();
-          if (!cloudInvNums.has(num)) {
-            cloudInvNums.add(num);
+          const normNum = normalizeInvoiceNumber(num);
+          if (!cloudInvNums.has(normNum)) {
+            cloudInvNums.add(normNum);
             cleanCloudInvoices.push(inv);
           }
         }
@@ -1690,10 +1926,11 @@ async function pullInternal(
 
       for (const cloudInv of cleanCloudInvoices) {
         const invNum = String(cloudInv.invoiceNumber).trim();
-        const exists = allLocalInvoices.find(i => (i.invoiceNumber && i.invoiceNumber.trim() === invNum));
+        const normInvNum = normalizeInvoiceNumber(invNum);
+        const exists = allLocalInvoices.find(i => (i.invoiceNumber && normalizeInvoiceNumber(i.invoiceNumber) === normInvNum));
 
         // 1. If invoice was deleted, do not re-add, and delete locally if still present
-        if (deletedInvoiceSet.has(invNum)) {
+        if (deletedInvoiceSet.has(normInvNum)) {
           if (exists && exists.id) {
             await db.invoices.delete(exists.id);
           }
@@ -1801,15 +2038,16 @@ async function pullInternal(
         }
       }
 
-      // If an invoice was explicitly deleted by user or is a demo sample invoice, delete it locally
-      for (const localInv of allLocalInvoices) {
-        if (!localInv.id) continue;
-        const isSampleInvoice = localInv.invoiceNumber && localInv.invoiceNumber.startsWith('INV-');
-        const isTombstoned = localInv.invoiceNumber && deletedInvoiceSet.has(localInv.invoiceNumber.trim());
+    }
 
-        if (isSampleInvoice || isTombstoned) {
-          await db.invoices.delete(localInv.id);
-        }
+    // If an invoice was explicitly deleted by user or is a demo sample invoice, delete it locally
+    for (const localInv of allLocalInvoices) {
+      if (!localInv.id) continue;
+      const isSampleInvoice = localInv.invoiceNumber && localInv.invoiceNumber.startsWith('INV-');
+      const isTombstoned = Boolean(localInv.invoiceNumber && deletedInvoiceSet.has(normalizeInvoiceNumber(localInv.invoiceNumber)));
+
+      if (isSampleInvoice || isTombstoned) {
+        await db.invoices.delete(localInv.id);
       }
     }
 
@@ -1817,11 +2055,15 @@ async function pullInternal(
     if (Array.isArray(data.ledgers) && data.ledgers.length > 0) {
       const allLocalLedgers = await db.ledger.toArray();
 
-      // Auto-prune any local duplicate DEBIT ledgers by invoiceNumber (keep latest ID, delete older duplicate IDs)
+      // Auto-prune local ledgers belonging to deleted invoices + duplicate DEBIT ledgers
       const localLedgersByInv = new Map<string, LedgerEntry[]>();
       for (const led of allLocalLedgers) {
+        if (led.id && led.invoiceNumber && deletedInvoiceSet.has(normalizeInvoiceNumber(led.invoiceNumber))) {
+          await db.ledger.delete(led.id);
+          continue;
+        }
         if (led.invoiceNumber && led.type === 'DEBIT') {
-          const n = led.invoiceNumber.trim();
+          const n = normalizeInvoiceNumber(led.invoiceNumber);
           const arr = localLedgersByInv.get(n) || [];
           arr.push(led);
           localLedgersByInv.set(n, arr);
@@ -1857,7 +2099,7 @@ async function pullInternal(
         const cleanInvNum = cloudLed.invoiceNumber ? String(cloudLed.invoiceNumber).trim() : '';
 
         // Skip ledger entries for deleted invoices
-        if (cleanInvNum && deletedInvoiceSet.has(cleanInvNum)) {
+        if (cleanInvNum && deletedInvoiceSet.has(normalizeInvoiceNumber(cleanInvNum))) {
           continue;
         }
 
@@ -2047,13 +2289,17 @@ async function pullInternal(
       );
     }
 
-    // F. Sync VendorLedger from Cloud (Deduplicated)
+    // F. Sync VendorLedger from Cloud (Deduplicated & Tombstone-Protected)
     if (Array.isArray(data.vendorLedgers)) {
       const allLocalVL = await db.vendorLedger.toArray();
 
-      // Auto-prune any local duplicate vendor ledger entries by billNumber/key
+      // Auto-prune any local tombstoned or duplicate vendor ledger entries
       const localVLByBill = new Map<string, VendorLedgerEntry[]>();
       for (const vl of allLocalVL) {
+        if (vl.id && getVendorBillTombstoneKeys(vl).some((k) => deletedVendorBillsSet.has(k))) {
+          await db.vendorLedger.delete(vl.id);
+          continue;
+        }
         if (vl.billNumber && vl.type === 'PURCHASE') {
           const k = `${vl.vendorId || vl.vendorName}_${vl.billNumber.trim()}`;
           const arr = localVLByBill.get(k) || [];
@@ -2089,6 +2335,10 @@ async function pullInternal(
       cleanVL.reverse();
 
       for (const cloudVL of cleanVL) {
+        if (getVendorBillTombstoneKeys(cloudVL).some((k) => deletedVendorBillsSet.has(k))) {
+          continue;
+        }
+
         const parsedCreatedAt = parseDateCell(cloudVL.createdAt);
         const existing = allLocalVL.find((l) =>
           l.vendorName === cloudVL.vendorName &&
@@ -2139,7 +2389,7 @@ async function pullInternal(
     const existingList: ProductCategory[] = currentCatRec?.value || [];
     const catMap = new Map<string, ProductCategory>();
     for (const ec of existingList) {
-      if (ec && ec.id) catMap.set(ec.id, ec);
+      if (ec && ec.id && !String(ec.id).startsWith('__DEN_')) catMap.set(ec.id, ec);
     }
 
     if (Array.isArray(data.categories)) {
@@ -2148,6 +2398,7 @@ async function pullInternal(
         const nameHi = String(cat.nameHi || '').trim();
         const nameEn = String(cat.nameEn || '').trim();
         if (!id && !nameHi) continue;
+        if (id.startsWith('__DEN_')) continue;
         if (defaultCatIds.has(id)) continue;
         const catId = id || createCategorySlug(nameHi);
         catMap.set(catId, {
@@ -2583,18 +2834,37 @@ export function syncFullDatabaseToGoogleSheets(
       const allCategories = await getAllCategoriesForSync();
       const settingsRec = await db.settings.get('shop_settings');
       const currentSettings: ShopSettings = settingsRec?.value || initialSettings;
+      const { deletedInvoices, deletedVendorBills } = await buildTombstoneSyncData();
+      const deletedInvSet = new Set(deletedInvoices);
+      const deletedVBSet = new Set(deletedVendorBills);
+
+      const safeInvoices = allInvoices.filter(
+        (inv) => !inv.invoiceNumber || !deletedInvSet.has(normalizeInvoiceNumber(inv.invoiceNumber))
+      );
+      const safeLedgers = allLedgers.filter(
+        (led) => !led.invoiceNumber || !deletedInvSet.has(normalizeInvoiceNumber(led.invoiceNumber))
+      );
+      const safeVendorLedgers = allVendorLedgers.filter(
+        (vl) => !getVendorBillTombstoneKeys(vl).some((k) => deletedVBSet.has(k))
+      );
 
       const payload = {
         action: 'SYNC_FULL',
         sheetId: extractSheetId(sheetDocumentUrl),
-        invoices: allInvoices,
-        ledgers: allLedgers,
+        invoices: safeInvoices,
+        ledgers: safeLedgers,
         customers: allCustomers,
         items: allItems,
         vendors: allVendors,
-        vendorLedgers: sanitizeVendorLedgersForSync(allVendorLedgers),
+        vendorLedgers: sanitizeVendorLedgersForSync(safeVendorLedgers),
         categories: allCategories,
-        settings: currentSettings,
+        deletedInvoices,
+        deletedVendorBills,
+        settings: {
+          ...currentSettings,
+          deleted_invoices: deletedInvoices.join(','),
+          deleted_vendor_bills: deletedVendorBills.join(',')
+        },
         timestamp: Date.now()
       };
 
@@ -2736,7 +3006,7 @@ export function syncVendorsToGoogleSheets(
 }
 
 /**
- * 8b. DELETE INVOICE: Remove sales bill from Google Sheets immediately
+ * 8b. DELETE INVOICE: Remove sales bill from Google Sheets & sync cross-device tombstones
  */
 export function deleteInvoiceFromGoogleSheets(
   webhookUrl: string | undefined,
@@ -2744,10 +3014,66 @@ export function deleteInvoiceFromGoogleSheets(
   sheetDocumentUrl?: string
 ): Promise<boolean> {
   if (!invoiceNumber) return Promise.resolve(false);
-  return postEntityAction(webhookUrl, sheetDocumentUrl, async () => ({
-    action: 'DELETE_INVOICE',
-    invoiceNumber: invoiceNumber.trim()
-  }));
+  return postEntityAction(webhookUrl, sheetDocumentUrl, async () => {
+    const [{ deletedInvoices, deletedVendorBills }, categories, customers, items, settingsRec] = await Promise.all([
+      buildTombstoneSyncData(),
+      getAllCategoriesForSync(),
+      db.customers.toArray(),
+      db.items.toArray(),
+      db.settings.get('shop_settings')
+    ]);
+    const currentSettings: ShopSettings = settingsRec?.value || initialSettings;
+    return {
+      action: 'DELETE_INVOICE',
+      invoiceNumber: invoiceNumber.trim(),
+      deletedInvoices,
+      deletedVendorBills,
+      categories,
+      customers,
+      items,
+      settings: {
+        ...currentSettings,
+        deleted_invoices: deletedInvoices.join(','),
+        deleted_vendor_bills: deletedVendorBills.join(',')
+      }
+    };
+  });
+}
+
+/**
+ * 8c. DELETE VENDOR BILL: Remove supplier bill from Google Sheets & sync cross-device tombstones
+ */
+export function deleteVendorBillFromGoogleSheets(
+  webhookUrl: string | undefined,
+  entry: { vendorName?: string; billNumber?: string; amount?: number },
+  sheetDocumentUrl?: string
+): Promise<boolean> {
+  return postEntityAction(webhookUrl, sheetDocumentUrl, async () => {
+    const [{ deletedInvoices, deletedVendorBills }, categories, vendors, items, settingsRec] = await Promise.all([
+      buildTombstoneSyncData(),
+      getAllCategoriesForSync(),
+      db.vendors.toArray(),
+      db.items.toArray(),
+      db.settings.get('shop_settings')
+    ]);
+    const currentSettings: ShopSettings = settingsRec?.value || initialSettings;
+    return {
+      action: 'DELETE_VENDOR_BILL',
+      vendorName: (entry.vendorName || '').trim(),
+      billNumber: (entry.billNumber || '').trim(),
+      amount: entry.amount,
+      deletedInvoices,
+      deletedVendorBills,
+      categories,
+      vendors,
+      items,
+      settings: {
+        ...currentSettings,
+        deleted_invoices: deletedInvoices.join(','),
+        deleted_vendor_bills: deletedVendorBills.join(',')
+      }
+    };
+  });
 }
 
 /**

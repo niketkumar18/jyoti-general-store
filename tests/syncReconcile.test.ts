@@ -4,8 +4,11 @@ import fs from 'node:fs';
 import {
   createSyncSerializer,
   findUnclaimedContactMatch,
+  getVendorBillTombstoneKeys,
   matchesCustomerLedgerEntry,
   matchesVendorLedgerEntry,
+  mergeTombstoneLists,
+  normalizeInvoiceNumber,
   reconcileCustomers,
   reconcileVendors,
   sanitizeVendorLedgersForSync,
@@ -431,6 +434,58 @@ test('GOOGLE_APPS_SCRIPT_TEMPLATE writes VendorLedger, prevents duplicates, and 
   assert.equal(pullWithCatsAndSettings.settings.mobile, '8050832752');
   assert.equal(pullWithCatsAndSettings.settings.upiId, '8050832752@ybl');
   assert.equal(pullWithCatsAndSettings.settings.shopName, 'M/S JYOTI GENERAL STORE');
+
+  // 7. Test DELETE_INVOICE and DELETE_VENDOR_BILL remove rows permanently from Google Sheet
+  const delInvRes = JSON.parse(
+    gas.doPost({ postData: { contents: JSON.stringify({ action: 'DELETE_INVOICE', invoiceNumber: 'den-101' }) } }).getContent()
+  );
+  assert.equal(delInvRes.status, 'success');
+  const pullAfterInvDelete = JSON.parse(gas.doGet({ parameter: { action: 'PULL' } }).getContent());
+  assert.equal(pullAfterInvDelete.invoices.some((i: any) => i.invoiceNumber === 'DEN-101'), false);
+
+  const delVBRes = JSON.parse(
+    gas.doPost({
+      postData: {
+        contents: JSON.stringify({
+          action: 'DELETE_VENDOR_BILL',
+          vendorName: 'Nilesh ji',
+          billNumber: '4780'
+        })
+      }
+    }).getContent()
+  );
+  assert.equal(delVBRes.status, 'success');
+  const pullAfterVBDelete = JSON.parse(gas.doGet({ parameter: { action: 'PULL' } }).getContent());
+  assert.equal(pullAfterVBDelete.vendorLedgers.some((v: any) => v.billNumber === '4780'), false);
+});
+
+test('tombstone helpers normalize keys, deduplicate merges, and guard fresh local balances', async () => {
+  assert.equal(normalizeInvoiceNumber(' mj/sl/729 '), 'MJ/SL/729');
+  const vbKeys = getVendorBillTombstoneKeys({
+    vendorName: ' Nilesh Ji ',
+    type: 'purchase',
+    amount: 4880,
+    billNumber: ' b-102 ',
+    description: 'Flour'
+  });
+  assert.ok(vbKeys.includes('VB:nilesh ji:B-102'));
+  assert.ok(vbKeys.includes('VB_AMT:nilesh ji:PURCHASE:4880:Flour'));
+
+  const merged = mergeTombstoneLists(['MJ/SL/700', 'DEN-1'], 'DEN-1, MJ/SL/729, ', undefined);
+  assert.deepEqual(merged, ['MJ/SL/700', 'DEN-1', 'MJ/SL/729']);
+
+  // Freshly updated customer balance (<10s) must not be reverted by stale cloud pull
+  const custStore = createMemoryStore<Customer>([
+    { id: 1, name: 'Ramesh', mobile: '9999999999', creditLimit: 2000, currentBalance: 0, riskLevel: 'safe', createdAt: 1000, updatedAt: 48_000 }
+  ]);
+  await custStore;
+  await reconcileCustomers(
+    custStore,
+    [{ name: 'Ramesh', mobile: '9999999999', currentBalance: 500 }],
+    undefined,
+    50_000
+  );
+  assert.equal(custStore.rows[0].currentBalance, 0);
 });
 
 test('isHistoricalPastInvoice correctly categorizes past invoices vs today invoices', async () => {

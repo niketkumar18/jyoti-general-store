@@ -1,5 +1,6 @@
 import { db } from './index';
 import type { InventoryItem, Customer, ShopSettings, Vendor } from '../types';
+import { normalizeInvoiceNumber, getVendorBillTombstoneKeys } from '../utils/syncReconcile';
 
 export const TARGET_GOOGLE_SHEETS_SCRIPT_URL =
   'https://script.google.com/macros/s/AKfycbzVGTSQ5uPzPnaa3eoXMDE7xKbJLMBADS5gn9wZY3MtmM0QprLSfGxXGzZifxlUavgd/exec';
@@ -88,12 +89,27 @@ export async function healCorruptedInvoiceDates() {
 
 export async function cleanupLocalDuplicates() {
   try {
-    // 1. Prune duplicate db.invoices (keep newest by ID)
+    const [delInvRec, delVBRec] = await Promise.all([
+      db.settings.get('deleted_invoice_numbers'),
+      db.settings.get('deleted_vendor_bills')
+    ]);
+    const deletedInvSet = new Set<string>(
+      ((delInvRec?.value as string[]) || []).map(normalizeInvoiceNumber).filter(Boolean)
+    );
+    const deletedVBSet = new Set<string>(
+      ((delVBRec?.value as string[]) || []).map((s) => String(s).trim()).filter(Boolean)
+    );
+
+    // 1. Prune tombstoned or duplicate db.invoices (keep newest by ID)
     const allInvs = await db.invoices.toArray();
     const invMap = new Map<string, typeof allInvs>();
     for (const inv of allInvs) {
       if (inv.invoiceNumber) {
-        const k = inv.invoiceNumber.trim().toUpperCase();
+        const k = normalizeInvoiceNumber(inv.invoiceNumber);
+        if (deletedInvSet.has(k)) {
+          if (inv.id) await db.invoices.delete(inv.id);
+          continue;
+        }
         const arr = invMap.get(k) || [];
         arr.push(inv);
         invMap.set(k, arr);
@@ -108,13 +124,17 @@ export async function cleanupLocalDuplicates() {
       }
     }
 
-    // 2. Prune duplicate db.ledger (keep newest by ID)
+    // 2. Prune tombstoned or duplicate db.ledger (keep newest by ID)
     const allLed = await db.ledger.toArray();
     const ledMap = new Map<string, typeof allLed>();
     for (const led of allLed) {
-      const invNum = led.invoiceNumber?.trim().toUpperCase() || '';
+      const invNum = led.invoiceNumber ? normalizeInvoiceNumber(led.invoiceNumber) : '';
       const matchInv = !invNum && led.description ? led.description.match(/बिल\s*#?([A-Za-z0-9\/\-_]+)/i) : null;
-      const effectiveInv = invNum || (matchInv ? matchInv[1].trim().toUpperCase() : '');
+      const effectiveInv = invNum || (matchInv ? normalizeInvoiceNumber(matchInv[1]) : '');
+      if (effectiveInv && deletedInvSet.has(effectiveInv)) {
+        if (led.id) await db.ledger.delete(led.id);
+        continue;
+      }
       const cust = (led.customerName || '').trim().toLowerCase();
       let k = '';
       if (effectiveInv && led.type === 'DEBIT') {
@@ -133,6 +153,16 @@ export async function cleanupLocalDuplicates() {
         list.sort((a, b) => (b.id || 0) - (a.id || 0));
         for (let i = 1; i < list.length; i++) {
           if (list[i].id) await db.ledger.delete(list[i].id!);
+        }
+      }
+    }
+
+    // 3. Prune tombstoned db.vendorLedger entries
+    if (deletedVBSet.size > 0) {
+      const allVL = await db.vendorLedger.toArray();
+      for (const vl of allVL) {
+        if (vl.id && getVendorBillTombstoneKeys(vl).some((k) => deletedVBSet.has(k))) {
+          await db.vendorLedger.delete(vl.id);
         }
       }
     }

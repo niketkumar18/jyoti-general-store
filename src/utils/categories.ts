@@ -37,7 +37,9 @@ export function useCategories() {
     () => db.settings.get('custom_categories')
   );
 
-  const customCategories: ProductCategory[] = customCategoriesRecord?.value || [];
+  const customCategories: ProductCategory[] = (customCategoriesRecord?.value || []).filter(
+    (c: ProductCategory) => Boolean(c && c.id && !String(c.id).startsWith('__DEN_'))
+  );
 
   const categories = useMemo(() => {
     return [...DEFAULT_CATEGORIES, ...customCategories];

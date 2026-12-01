@@ -3,9 +3,11 @@ import type { Invoice, ShopSettings, VendorLedgerEntry, UnitType } from '../type
 import { 
   syncTwoWay, 
   deleteInvoiceFromGoogleSheets, 
-  recordDeletedInvoiceNumber, 
-  syncCustomersToGoogleSheets 
+  deleteVendorBillFromGoogleSheets,
+  recordDeletedInvoiceNumber,
+  recordDeletedVendorBill
 } from './googleSheetsSync';
+import { normalizeInvoiceNumber } from './syncReconcile';
 
 /**
  * Deletes a customer sales invoice.
@@ -19,7 +21,7 @@ export async function deleteCustomerInvoice(
   const invoice = await db.invoices.get(invoiceId);
   if (!invoice) return;
 
-  await db.transaction('rw', [db.invoices, db.items, db.customers, db.ledger], async () => {
+  await db.transaction('rw', [db.invoices, db.items, db.customers, db.ledger, db.settings], async () => {
     // 1. Restore stock in inventory for each item
     if (invoice.items && invoice.items.length > 0) {
       for (const item of invoice.items) {
@@ -48,10 +50,16 @@ export async function deleteCustomerInvoice(
       }
     }
 
-    // Always delete associated ledger entry
+    // Always delete associated ledger entries (both by billId and case-insensitive invoiceNumber)
     await db.ledger.where('billId').equals(invoiceId).delete();
-    if (invoice.invoiceNumber) {
-      await db.ledger.where('invoiceNumber').equals(invoice.invoiceNumber.trim()).delete();
+    const normInvNum = normalizeInvoiceNumber(invoice.invoiceNumber);
+    if (normInvNum) {
+      const matchingLedgers = await db.ledger
+        .filter((l) => Boolean(l.invoiceNumber && normalizeInvoiceNumber(l.invoiceNumber) === normInvNum))
+        .toArray();
+      for (const ml of matchingLedgers) {
+        if (ml.id) await db.ledger.delete(ml.id);
+      }
     }
 
     // 3. Record invoice in deleted tombstone so it can never be resurrected by cloud pull
@@ -63,18 +71,18 @@ export async function deleteCustomerInvoice(
     await db.invoices.delete(invoiceId);
   });
 
-  // 5. Delete invoice from Google Sheets and sync changes
-  if (settings.googleSheetsUrl && invoice.invoiceNumber) {
-    deleteInvoiceFromGoogleSheets(settings.googleSheetsUrl, invoice.invoiceNumber, settings.googleSheetDocumentUrl)
-      .catch((e) => console.error('Cloud delete invoice failed:', e));
-    syncCustomersToGoogleSheets(settings.googleSheetsUrl, settings.googleSheetDocumentUrl)
-      .catch(() => {});
-  }
-
-  // 6. Trigger 2-way cloud sync to refresh balances
+  // 5. Delete from Google Sheets & sync tombstones first, then run 2-way sync
   if (settings.googleSheetsUrl) {
-    syncTwoWay(settings.googleSheetsUrl, settings.googleSheetDocumentUrl)
-      .catch((e) => console.error('Cloud sync error after customer invoice delete:', e));
+    void (async () => {
+      try {
+        if (invoice.invoiceNumber) {
+          await deleteInvoiceFromGoogleSheets(settings.googleSheetsUrl, invoice.invoiceNumber, settings.googleSheetDocumentUrl);
+        }
+        await syncTwoWay(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
+      } catch (e) {
+        console.error('Cloud sync error after customer invoice delete:', e);
+      }
+    })();
   }
 }
 
@@ -251,7 +259,9 @@ export async function deleteSupplierBill(
   const entry = await db.vendorLedger.get(entryId);
   if (!entry) return;
 
-  await db.transaction('rw', [db.vendorLedger, db.items, db.vendors], async () => {
+  let resolvedVendorName = entry.vendorName;
+
+  await db.transaction('rw', [db.vendorLedger, db.items, db.vendors, db.settings], async () => {
     // 1. Deduct purchased items from inventory stock
     const itemsList = (entry.items && entry.items.length > 0)
       ? entry.items
@@ -282,6 +292,7 @@ export async function deleteSupplierBill(
     // 2. Revert vendor balance and totals
     const vendor = await db.vendors.get(entry.vendorId);
     if (vendor) {
+      if (!resolvedVendorName && vendor.name) resolvedVendorName = vendor.name;
       const dueToRevert = entry.dueAmount || 0;
       const paidToRevert = entry.paidAmount || 0;
       const amountToRevert = entry.amount || 0;
@@ -298,13 +309,36 @@ export async function deleteSupplierBill(
       });
     }
 
-    // 3. Delete entry from db.vendorLedger
+    // 3. Record vendor bill in deleted tombstone so it can never be resurrected by cloud pull
+    await recordDeletedVendorBill({
+      vendorName: resolvedVendorName,
+      type: entry.type,
+      amount: entry.amount,
+      billNumber: entry.billNumber,
+      description: entry.description
+    });
+
+    // 4. Delete entry from db.vendorLedger
     await db.vendorLedger.delete(entryId);
   });
 
   if (settings.googleSheetsUrl) {
-    syncTwoWay(settings.googleSheetsUrl, settings.googleSheetDocumentUrl)
-      .catch((e) => console.error('Cloud sync error after supplier bill delete:', e));
+    void (async () => {
+      try {
+        await deleteVendorBillFromGoogleSheets(
+          settings.googleSheetsUrl,
+          {
+            vendorName: resolvedVendorName,
+            billNumber: entry.billNumber,
+            amount: entry.amount
+          },
+          settings.googleSheetDocumentUrl
+        );
+        await syncTwoWay(settings.googleSheetsUrl, settings.googleSheetDocumentUrl);
+      } catch (e) {
+        console.error('Cloud sync error after supplier bill delete:', e);
+      }
+    })();
   }
 }
 

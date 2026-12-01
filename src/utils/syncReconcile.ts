@@ -92,16 +92,23 @@ export async function reconcileVendors(
 
     if (existing && existing.id) {
       claimedIds.add(existing.id);
+      const isLocallyFresh = Boolean(existing.updatedAt && nowTs - existing.updatedAt < 10000);
       await store.update(existing.id, {
         name: nameTrim || existing.name,
         mobile: mobileTrim || existing.mobile,
-        currentBalance: cloudV.currentBalance !== undefined ? cloudV.currentBalance : existing.currentBalance,
-        totalPurchased: cloudV.totalPurchased !== undefined ? cloudV.totalPurchased : existing.totalPurchased,
-        totalPaid: cloudV.totalPaid !== undefined ? cloudV.totalPaid : existing.totalPaid,
+        currentBalance: isLocallyFresh
+          ? existing.currentBalance
+          : (cloudV.currentBalance !== undefined ? cloudV.currentBalance : existing.currentBalance),
+        totalPurchased: isLocallyFresh
+          ? existing.totalPurchased
+          : (cloudV.totalPurchased !== undefined ? cloudV.totalPurchased : existing.totalPurchased),
+        totalPaid: isLocallyFresh
+          ? existing.totalPaid
+          : (cloudV.totalPaid !== undefined ? cloudV.totalPaid : existing.totalPaid),
         firmName: firmTrim || existing.firmName,
         category: cloudV.category || existing.category,
         address: cloudV.address || existing.address,
-        updatedAt: nowTs
+        updatedAt: isLocallyFresh ? existing.updatedAt : nowTs
       });
       updatedCount++;
     } else {
@@ -154,14 +161,17 @@ export async function reconcileCustomers(
 
     if (existing && existing.id) {
       claimedIds.add(existing.id);
+      const isLocallyFresh = Boolean(existing.updatedAt && nowTs - existing.updatedAt < 10000);
       await store.update(existing.id, {
         name: nameTrim || existing.name,
         mobile: mobileTrim || existing.mobile,
-        currentBalance: cloudCust.currentBalance !== undefined ? cloudCust.currentBalance : existing.currentBalance,
+        currentBalance: isLocallyFresh
+          ? existing.currentBalance
+          : (cloudCust.currentBalance !== undefined ? cloudCust.currentBalance : existing.currentBalance),
         creditLimit: cloudCust.creditLimit || existing.creditLimit,
         riskLevel: cloudCust.riskLevel || existing.riskLevel,
         address: cloudCust.address || existing.address,
-        updatedAt: nowTs
+        updatedAt: isLocallyFresh ? existing.updatedAt : nowTs
       });
       updatedCount++;
     } else {
@@ -230,4 +240,45 @@ export function isHistoricalPastInvoice(invNum?: string): boolean {
     if (seq <= 715) return true;
   }
   return false;
+}
+
+export function normalizeInvoiceNumber(invNum?: string): string {
+  return String(invNum || '').trim().toUpperCase();
+}
+
+export function getVendorBillTombstoneKeys(entry: {
+  vendorName?: string;
+  type?: string;
+  amount?: number;
+  billNumber?: string;
+  description?: string;
+}): string[] {
+  const keys: string[] = [];
+  const vendor = String(entry.vendorName || '').trim().toLowerCase();
+  const billNo = String(entry.billNumber || '').trim().toUpperCase();
+  if (billNo) {
+    keys.push(`VB:${vendor}:${billNo}`);
+  }
+  const type = String(entry.type || '').trim().toUpperCase();
+  const amt = Number(entry.amount) || 0;
+  const desc = String(entry.description || '').trim();
+  if (vendor && type) {
+    keys.push(`VB_AMT:${vendor}:${type}:${amt}:${desc}`);
+  }
+  return keys;
+}
+
+export function mergeTombstoneLists(
+  ...sources: Array<string[] | string | undefined | null>
+): string[] {
+  const seen = new Set<string>();
+  for (const src of sources) {
+    if (!src) continue;
+    const arr = Array.isArray(src) ? src : String(src).split(',');
+    for (const item of arr) {
+      const clean = String(item || '').trim();
+      if (clean) seen.add(clean);
+    }
+  }
+  return Array.from(seen);
 }
