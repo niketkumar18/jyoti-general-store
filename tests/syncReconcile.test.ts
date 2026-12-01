@@ -562,9 +562,34 @@ test('validateCustomerMobile requires 10-digit mobile on creation and prevents d
   assert.equal(okNew.ok, true);
   assert.equal(okNew.mobile, '9911223344');
 
-  const { resolveCustomerAlias } = await import('../src/utils/syncReconcile.ts');
+  const { resolveCustomerAlias, computeManishJhaNetDue, matchesCustomerLedgerEntry } = await import('../src/utils/syncReconcile.ts');
   const known = new Set(['मनीष झा', 'रितेश चौधरी']);
   assert.equal(resolveCustomerAlias('MANISH JHA', known), 'मनीष झा');
   assert.equal(resolveCustomerAlias(' manish jha ', known), 'मनीष झा');
   assert.equal(resolveCustomerAlias('रितेश चौधरी', known), 'रितेश चौधरी');
+
+  // matchesCustomerLedgerEntry resolves MANISH JHA alias against मनीष झा customer
+  assert.equal(
+    matchesCustomerLedgerEntry({ id: 5, name: 'मनीष झा' }, { customerName: 'MANISH JHA' }),
+    true
+  );
+
+  // computeManishJhaNetDue sums non-deleted Manish bills (including alias & ID match) minus ₹80 settled MJ/SL/673
+  const manishInvoices = [
+    { invoiceNumber: 'MJ/SL/673', customerName: 'MANISH JHA', dueAmount: 80 },
+    { invoiceNumber: 'MJ/SL/674', customerName: 'manish jha', dueAmount: 80 },
+    { invoiceNumber: 'MJ/SL/709', customerName: 'मनीष झा', dueAmount: 538 },
+    { invoiceNumber: 'MJ/SL/710', customerName: 'मनीष झा', dueAmount: 185 },
+    { invoiceNumber: 'MJ/SL/711', customerName: 'मनीष झा', dueAmount: 2385 },
+    { invoiceNumber: 'MJ/SL/712', customerName: 'मनीष झा', dueAmount: 15 },
+    { invoiceNumber: 'MJ/SL/713', customerName: 'मनीष झा', dueAmount: 185 },
+    { invoiceNumber: 'MJ/SL/718', customerName: 'मनीष झा', dueAmount: 280 },
+    { invoiceNumber: 'MJ/SL/724', customerName: 'मनीष झा', dueAmount: 80 },
+    { invoiceNumber: 'MJ/SL/726', customerName: 'मनीष झा', dueAmount: 225 },
+    { invoiceNumber: 'MJ/SL/708', customerName: 'मनीष झा', dueAmount: 999 }, // tombstoned
+    { invoiceNumber: 'DEN-1005', customerName: 'मनीष झा', dueAmount: 270 }, // tombstoned
+    { invoiceNumber: 'INV-1001', customerName: 'मनीष झा', dueAmount: 500 }  // sample invoice
+  ];
+  const deletedSet = new Set(['MJ/SL/708', 'DEN-1005', 'DEN-1006', 'MJ/SL/732']);
+  assert.equal(computeManishJhaNetDue(manishInvoices, deletedSet, 5), 3973);
 });

@@ -17,7 +17,8 @@ import {
   normalizeCustomerName,
   normalizeMobileDigits,
   INITIAL_CLEANUP_CUSTOMER_NAMES,
-  resolveCustomerAlias
+  resolveCustomerAlias,
+  computeManishJhaNetDue
 } from './syncReconcile';
 
 export const KNOWN_CATEGORY_LABELS: Record<string, { nameHi: string; nameEn: string }> = {
@@ -1720,7 +1721,9 @@ export function parseItemsSummary(summary?: string, totalAmount: number = 0): In
  * Automatically links any invoices, customer ledgers, and vendor ledgers
  * that are missing customerId / vendorId or items/billId across devices.
  */
-export async function repairCustomerLinks(): Promise<{ balanceRepaired: boolean }> {
+export async function repairCustomerLinks(options?: {
+  allowBalanceRepair?: boolean;
+}): Promise<{ balanceRepaired: boolean }> {
   let balanceRepaired = false;
   try {
     const [allCustomers, allInvoices, allLedgers, allVendors, allVL, delInvSet] = await Promise.all([
@@ -1825,37 +1828,21 @@ export async function repairCustomerLinks(): Promise<{ balanceRepaired: boolean 
     }
 
     // 2b. Reconcile Manish Jha (मनीष झा) balance when alias bills were linked and currentBalance is 0
-    const manishCust = custByName.get(normalizeCustomerName('मनीष झा'));
-    if (manishCust && manishCust.id) {
-      const migrated = await db.settings.get('manish_jha_link_v1');
-      if (!migrated) {
-        const seenInv = new Set<string>();
-        let unpaidBillsDue = 0;
-        let hasBill673 = false;
-        for (const inv of allInvoices) {
-          const invNum = inv.invoiceNumber ? normalizeInvoiceNumber(inv.invoiceNumber) : '';
-          if (!invNum || invNum.startsWith('INV-') || delInvSet.has(invNum)) continue;
-          if (seenInv.has(invNum)) continue;
-          const isManish =
-            inv.customerId === manishCust.id ||
-            normalizeCustomerName(inv.customerName) === normalizeCustomerName('मनीष झा') ||
-            normalizeMobileDigits(inv.customerMobile) === '8579881958';
-          if (!isManish) continue;
-          seenInv.add(invNum);
-          if (invNum === 'MJ/SL/673') hasBill673 = true;
-          unpaidBillsDue += Number(inv.dueAmount) || 0;
+    if (options?.allowBalanceRepair !== false) {
+      const manishCust = custByName.get(normalizeCustomerName('मनीष झा'));
+      if (manishCust && manishCust.id) {
+        const cloudConfirmed = await db.settings.get('manish_jha_cloud_repaired_v2');
+        if (!cloudConfirmed && (Number(manishCust.currentBalance) || 0) === 0) {
+          const netDue = computeManishJhaNetDue(allInvoices, delInvSet, manishCust.id);
+          if (netDue > 0) {
+            await db.customers.update(manishCust.id, {
+              currentBalance: netDue,
+              riskLevel: calculateRiskLevel(netDue, manishCust.creditLimit),
+              updatedAt: Date.now()
+            });
+            balanceRepaired = true;
+          }
         }
-        // MJ/SL/673 (₹80) was marked due in Invoices sheet but settled by CREDIT ₹80 in Ledger sheet
-        const netDue = Math.max(0, Number((unpaidBillsDue - (hasBill673 ? 80 : 0)).toFixed(2)));
-        if (manishCust.currentBalance === 0 && netDue > 0) {
-          await db.customers.update(manishCust.id, {
-            currentBalance: netDue,
-            riskLevel: calculateRiskLevel(netDue, manishCust.creditLimit),
-            updatedAt: Date.now()
-          });
-          balanceRepaired = true;
-        }
-        await db.settings.put({ key: 'manish_jha_link_v1', value: true });
       }
     }
 
@@ -2038,11 +2025,33 @@ async function pullInternal(
       await db.settings.put({ key: 'deleted_customers', value: mergedDelCusts });
     }
 
+    let needsManishCloudPush = false;
+
     // 1. Sync Customers from Cloud FIRST (Google Sheet Customers tab is Source of Truth)
     if (Array.isArray(data.customers)) {
       const mergedCustomers = data.customers.filter(
         (c) => c && c.name && !deletedCustomerSet.has(normalizeCustomerName(c.name))
       );
+
+      // Heal Manish Jha (मनीष झा) balance in cloud if sheet is still 0 and unpaid bills exist
+      const cloudConfirmedRec = await db.settings.get('manish_jha_cloud_repaired_v2');
+      const manishCloudRow = mergedCustomers.find(
+        (c) => normalizeCustomerName(c.name) === normalizeCustomerName('मनीष झा')
+      );
+      if (manishCloudRow) {
+        if ((Number(manishCloudRow.currentBalance) || 0) > 0) {
+          if (!cloudConfirmedRec) {
+            await db.settings.put({ key: 'manish_jha_cloud_repaired_v2', value: true });
+          }
+        } else if (!cloudConfirmedRec && Array.isArray(data.invoices)) {
+          const netDue = computeManishJhaNetDue(data.invoices, deletedInvoiceSet);
+          if (netDue > 0) {
+            manishCloudRow.currentBalance = netDue;
+            manishCloudRow.riskLevel = calculateRiskLevel(netDue, Number(manishCloudRow.creditLimit) || 2000);
+            needsManishCloudPush = true;
+          }
+        }
+      }
       const seenCustNames = new Set(mergedCustomers.map(c => normalizeCustomerName(c.name)));
       const seenCustMobiles = new Set(
         mergedCustomers.map(c => normalizeMobileDigits(c.mobile)).filter(m => /^[6-9]\d{9}$/.test(m))
@@ -2108,9 +2117,13 @@ async function pullInternal(
     const allLocalCust = await db.customers.toArray();
     const customerMapByName = new Map<string, Customer>();
     const customerMapByMobile = new Map<string, Customer>();
+    const knownCustomerNames = new Set<string>();
     allLocalCust.forEach(c => {
       if (c.id) {
-        if (c.name) customerMapByName.set(c.name.trim().toLowerCase(), c);
+        if (c.name) {
+          customerMapByName.set(c.name.trim().toLowerCase(), c);
+          knownCustomerNames.add(c.name.trim());
+        }
         if (c.mobile && c.mobile !== '0000000000') customerMapByMobile.set(c.mobile.trim(), c);
       }
     });
@@ -2242,11 +2255,15 @@ async function pullInternal(
           ];
         }
 
+        const resolvedInvCustName = cloudInv.customerName
+          ? resolveCustomerAlias(cloudInv.customerName, knownCustomerNames)
+          : 'नकद ग्राहक';
+
         if (!exists) {
           const newInvoiceData = {
             invoiceNumber: invNum,
             customerId: resolvedCustomerId,
-            customerName: cloudInv.customerName || 'नकद ग्राहक',
+            customerName: resolvedInvCustName || 'नकद ग्राहक',
             customerMobile: cloudInv.customerMobile || '',
             items: items,
             subtotal: cloudInv.subtotal || cloudInv.grandTotal,
@@ -2278,7 +2295,7 @@ async function pullInternal(
           if (exists.dueAmount !== cloudInv.dueAmount) updates.dueAmount = cloudInv.dueAmount;
           if (exists.grandTotal !== cloudInv.grandTotal) updates.grandTotal = cloudInv.grandTotal;
           if (exists.discount !== cloudInv.discount) updates.discount = cloudInv.discount || 0;
-          if (exists.customerName !== cloudInv.customerName) updates.customerName = cloudInv.customerName || exists.customerName;
+          if (exists.customerName !== resolvedInvCustName) updates.customerName = resolvedInvCustName || exists.customerName;
           if (cloudInv.customerMobile && exists.customerMobile !== cloudInv.customerMobile) updates.customerMobile = cloudInv.customerMobile;
           if (exists.createdAt && isCloudFallbackDate && exactHistTs === undefined && mappedInvTs === undefined) {
             // Keep existing local createdAt to prevent fake today sales!
@@ -2307,7 +2324,6 @@ async function pullInternal(
     }
 
     // 3. Sync Ledger from Cloud (Deduplicated, Linked to Customer & Invoices)
-    const knownCustomerNames = new Set(allLocalCust.map(c => c.name.trim()).filter(Boolean));
     if (Array.isArray(data.ledgers) && data.ledgers.length > 0) {
       const allLocalLedgers = await db.ledger.toArray();
 
@@ -2798,7 +2814,7 @@ async function pullInternal(
     await healCorruptedInvoiceDates();
     const { balanceRepaired } = await repairCustomerLinks();
     await cleanupLocalDuplicates();
-    if (balanceRepaired) {
+    if (balanceRepaired || needsManishCloudPush) {
       await postToAppsScript(
         webhookUrl,
         {

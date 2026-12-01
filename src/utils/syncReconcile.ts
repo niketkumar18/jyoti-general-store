@@ -225,8 +225,50 @@ export function matchesCustomerLedgerEntry(
   entry: Pick<LedgerEntry, 'customerId' | 'customerName'>
 ): boolean {
   if (customer.id && entry.customerId === customer.id) return true;
-  const targetName = (customer.name || '').trim().toLowerCase();
-  return Boolean(targetName && (entry.customerName || '').trim().toLowerCase() === targetName);
+  const targetName = normalizeCustomerName(customer.name);
+  const aliasedEntryName = normalizeCustomerName(
+    resolveCustomerAlias(entry.customerName, customer.name ? new Set([customer.name.trim()]) : undefined)
+  );
+  return Boolean(targetName && aliasedEntryName === targetName);
+}
+
+export function computeManishJhaNetDue(
+  invoices: Array<{
+    invoiceNumber?: string;
+    customerId?: number;
+    customerName?: string;
+    customerMobile?: string;
+    dueAmount?: number;
+  }>,
+  deletedInvSet: Set<string>,
+  manishCustomerId?: number
+): number {
+  const seenInv = new Set<string>();
+  let unpaidBillsDue = 0;
+  let hasBill673 = false;
+  const targetNorm = normalizeCustomerName('मनीष झा');
+  const aliasNorm = normalizeCustomerName('manish jha');
+
+  for (const inv of invoices) {
+    const invNum = inv.invoiceNumber ? normalizeInvoiceNumber(inv.invoiceNumber) : '';
+    if (!invNum || invNum.startsWith('INV-') || deletedInvSet.has(invNum)) continue;
+    if (seenInv.has(invNum)) continue;
+
+    const cNorm = normalizeCustomerName(inv.customerName);
+    const mobDigits = normalizeMobileDigits(inv.customerMobile);
+    const isManish =
+      (manishCustomerId !== undefined && inv.customerId === manishCustomerId) ||
+      cNorm === targetNorm ||
+      cNorm === aliasNorm ||
+      mobDigits === '8579881958';
+    if (!isManish) continue;
+
+    seenInv.add(invNum);
+    if (invNum === 'MJ/SL/673') hasBill673 = true;
+    unpaidBillsDue += Number(inv.dueAmount) || 0;
+  }
+
+  return Math.max(0, Number((unpaidBillsDue - (hasBill673 ? 80 : 0)).toFixed(2)));
 }
 
 // Exact IST timestamps from the store's Google Sheet for Nov 18–30, 2026 bills

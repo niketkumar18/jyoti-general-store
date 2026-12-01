@@ -21,7 +21,7 @@ import { db } from '../../db';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { CreditBadge } from '../common/CreditBadge';
 import { openWhatsAppReminder } from '../../utils/whatsapp';
-import { matchesCustomerLedgerEntry } from '../../utils/syncReconcile';
+import { matchesCustomerLedgerEntry, resolveCustomerAlias } from '../../utils/syncReconcile';
 import { ReceivePaymentModal } from './ReceivePaymentModal';
 import { InvoiceViewModal } from '../bill/InvoiceViewModal';
 import { CustomerBillEditModal } from '../bill/CustomerBillEditModal';
@@ -48,7 +48,7 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
 
   // Auto-repair any unlinked customer invoices or ledger records on modal open
   React.useEffect(() => {
-    repairCustomerLinks().catch(() => {});
+    repairCustomerLinks({ allowBalanceRepair: false }).catch(() => {});
   }, [customer?.id, customer?.name]);
 
   // Live Query customer ledger entries sorted chronologically (resilient to customerId & name match)
@@ -63,18 +63,22 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
     [customer?.id, customer?.name]
   ) || [];
 
-  // Live Query customer invoices (resilient to customerId, name, & mobile match)
+  // Live Query customer invoices (resilient to customerId, name, alias & mobile match)
   const customerInvoices = useLiveQuery(
     async () => {
       if (!customer) return [];
       const all = await db.invoices.toArray();
       const cId = customer.id;
       const cName = customer.name ? customer.name.trim().toLowerCase() : '';
+      const knownSet = customer.name ? new Set([customer.name.trim()]) : undefined;
       const cMob = customer.mobile ? customer.mobile.trim() : '';
 
       const matched = all.filter(inv => {
         if (cId && inv.customerId && inv.customerId === cId) return true;
-        if (cName && inv.customerName && inv.customerName.trim().toLowerCase() === cName) return true;
+        if (cName && inv.customerName) {
+          const aliased = resolveCustomerAlias(inv.customerName, knownSet).trim().toLowerCase();
+          if (aliased === cName) return true;
+        }
         if (cMob && inv.customerMobile && inv.customerMobile.trim() === cMob && cMob !== '0000000000') return true;
         return false;
       });

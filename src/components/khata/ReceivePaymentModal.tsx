@@ -133,6 +133,10 @@ export const ReceivePaymentModal: React.FC<ReceivePaymentModalProps> = ({
         updatedAt: Date.now()
       });
 
+      if (selectedCustomer.name?.trim() === 'मनीष झा') {
+        await db.settings.put({ key: 'manish_jha_cloud_repaired_v2', value: true });
+      }
+
       // 2. Add CREDIT ledger entry
       await db.ledger.add({
         customerId: selectedCustomer.id,
