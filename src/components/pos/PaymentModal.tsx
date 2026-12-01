@@ -29,7 +29,8 @@ import { useSettings } from '../../context/SettingsContext';
 import { formatCurrency, formatUnit, calculateRiskLevel } from '../../utils/formatters';
 import { playSuccessChime } from '../../utils/audio';
 import { db } from '../../db';
-import { syncTwoWay, syncPendingToGoogleSheets, syncItemsToGoogleSheets, syncCustomersToGoogleSheets } from '../../utils/googleSheetsSync';
+import { syncTwoWay, syncPendingToGoogleSheets, syncItemsToGoogleSheets, syncCustomersToGoogleSheets, getDeletedInvoiceNumbers } from '../../utils/googleSheetsSync';
+import { getNextInvoiceNumber } from '../../utils/syncReconcile';
 
 interface PaymentModalProps {
   isOpen: boolean;
@@ -167,19 +168,15 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     submittingRef.current = true;
     setIsSubmitting(true);
     try {
-      // 1. Generate sequential invoice number (scan max existing number to avoid any duplicates)
-      let maxSeq = 670;
-      const allExistingInvoices = await db.invoices.toArray();
-      for (const inv of allExistingInvoices) {
-        if (inv.invoiceNumber) {
-          const m = inv.invoiceNumber.match(/MJ\/SL\/(\d+)/i);
-          if (m) {
-            const num = parseInt(m[1], 10);
-            if (num > maxSeq) maxSeq = num;
-          }
-        }
-      }
-      const invoiceNumber = `MJ/SL/${maxSeq + 1}`;
+      // 1. Generate unique sequential invoice number above active & deleted/tombstoned bills
+      const [allExistingInvoices, deletedInvSet] = await Promise.all([
+        db.invoices.toArray(),
+        getDeletedInvoiceNumbers()
+      ]);
+      const invoiceNumber = getNextInvoiceNumber(
+        allExistingInvoices.map((inv) => inv.invoiceNumber),
+        deletedInvSet
+      );
 
       const invoiceItems = cart.map((c) => ({
         itemId: c.itemId,
@@ -219,12 +216,16 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
       // 2. If Udhar / Due amount exists, update Customer Ledger & balance
       if (dueAmount > 0 && customer && customer.id) {
-        const newBalance = customer.currentBalance + dueAmount;
-        const newRisk = calculateRiskLevel(newBalance, customer.creditLimit);
+        const freshCustomer = await db.customers.get(customer.id);
+        const baseBalance = freshCustomer ? freshCustomer.currentBalance : customer.currentBalance;
+        const creditLimit = freshCustomer ? freshCustomer.creditLimit : customer.creditLimit;
+        const newBalance = baseBalance + dueAmount;
+        const newRisk = calculateRiskLevel(newBalance, creditLimit);
 
         await db.customers.update(customer.id, {
           currentBalance: newBalance,
           riskLevel: newRisk,
+          syncedToGoogle: false,
           updatedAt: Date.now()
         });
 

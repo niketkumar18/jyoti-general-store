@@ -492,3 +492,32 @@ export function validateCustomerMobile(params: {
 
   return { ok: true, mobile: rawTrimmed || '0000000000' };
 }
+
+/**
+ * Generates the next unique MJ/SL/<n> invoice number above both active invoices
+ * and deleted tombstones so a new bill can never reuse a tombstoned number.
+ */
+export function getNextInvoiceNumber(
+  existingInvoiceNumbers: Array<string | undefined | null>,
+  deletedInvoiceNumbers: Iterable<string> = [],
+  baseSeq = 670
+): string {
+  let maxSeq = baseSeq;
+  for (const raw of existingInvoiceNumbers) {
+    if (!raw) continue;
+    const m = String(raw).match(/MJ\/SL\/(\d+)/i);
+    if (m) {
+      const num = parseInt(m[1], 10);
+      if (num > maxSeq) maxSeq = num;
+    }
+  }
+  for (const raw of deletedInvoiceNumbers) {
+    if (!raw) continue;
+    const m = String(raw).match(/MJ\/SL\/(\d+)/i);
+    if (m) {
+      const num = parseInt(m[1], 10);
+      if (num > maxSeq) maxSeq = num;
+    }
+  }
+  return `MJ/SL/${maxSeq + 1}`;
+}

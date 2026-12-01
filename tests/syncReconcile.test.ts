@@ -647,4 +647,12 @@ test('reconcileCustomers never deletes un-synced local customers even after 60s 
   const manish = store.rows.find((c) => c.id === 3);
   assert.equal(manish?.creditLimit, 3000);
   assert.equal(manish?.currentBalance, 3893);
+
+  // getNextInvoiceNumber skips over tombstoned deleted invoice numbers
+  const { getNextInvoiceNumber } = await import('../src/utils/syncReconcile.ts');
+  assert.equal(
+    getNextInvoiceNumber(['MJ/SL/728', 'MJ/SL/729'], ['MJ/SL/730', 'MJ/SL/731', 'MJ/SL/732']),
+    'MJ/SL/733'
+  );
+  assert.equal(getNextInvoiceNumber([], []), 'MJ/SL/671');
 });

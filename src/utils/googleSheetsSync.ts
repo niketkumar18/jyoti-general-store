@@ -1915,7 +1915,7 @@ async function pullInternal(
     const sheetId = extractSheetId(sheetDocumentUrl) || '';
     const fetchUrl = `${webhookUrl.trim()}${webhookUrl.includes('?') ? '&' : '?'}action=PULL&sheetId=${encodeURIComponent(sheetId)}&_t=${Date.now()}`;
 
-    const resp = await fetchWithTimeout(fetchUrl, {}, 35000);
+    const resp = await fetchWithTimeout(fetchUrl, {}, 55000);
     if (!resp.ok) {
       if (resp.status === 403) {
         throw new Error('Google Apps Script अनुमति त्रुटि (HTTP 403): कृपया Apps Script में "Who has access" को "Anyone" चुनें।');
