@@ -1,6 +1,14 @@
 import { db } from './index';
 import type { InventoryItem, Customer, ShopSettings, Vendor } from '../types';
-import { normalizeInvoiceNumber, getVendorBillTombstoneKeys } from '../utils/syncReconcile';
+import {
+  isHistoricalPastInvoice,
+  getExactHistoricalInvoiceTimestamp,
+  getVendorLedgerDedupKey,
+  normalizeInvoiceNumber,
+  getVendorBillTombstoneKeys
+} from '../utils/syncReconcile';
+
+export { isHistoricalPastInvoice };
 
 export const TARGET_GOOGLE_SHEETS_SCRIPT_URL =
   'https://script.google.com/macros/s/AKfycbzVGTSQ5uPzPnaa3eoXMDE7xKbJLMBADS5gn9wZY3MtmM0QprLSfGxXGzZifxlUavgd/exec';
@@ -54,32 +62,46 @@ export async function purgeSampleDemoDataIfPresent() {
   }
 }
 
-import { isHistoricalPastInvoice } from '../utils/syncReconcile';
-export { isHistoricalPastInvoice };
-
 export async function healCorruptedInvoiceDates() {
   try {
+    // 1. Heal historical invoices (Nov 18–30, 2026) to their exact sheet timestamps
     const allInvoices = await db.invoices.toArray();
-    const startOfNov29 = new Date(2026, 10, 29, 0, 0, 0).getTime();
-
     for (const inv of allInvoices) {
       if (!inv.id || !inv.invoiceNumber) continue;
-      const num = inv.invoiceNumber.trim();
-      const isPast = isHistoricalPastInvoice(num);
-
-      if (isPast && inv.createdAt && inv.createdAt >= startOfNov29) {
-        // Old past invoices (<= 715) reset to Nov 27
-        const healedDate = new Date(2026, 10, 27, 21, 0, 0).getTime();
-        await db.invoices.update(inv.id, { createdAt: healedDate });
-      } else if (!isPast) {
-        // Today's invoices (>= 716) that were mistakenly moved to Nov 27:
-        // RESTORE them back to today (Nov 29, 2026) so today's sales and reports show them!
-        if (!inv.createdAt || inv.createdAt < startOfNov29) {
-          const match = num.match(/MJ\/SL\/(\d+)/i);
-          const seq = match ? parseInt(match[1], 10) : 716;
-          const restoredDate = new Date(2026, 10, 29, 14, 0, 0).getTime() + (Math.max(0, seq - 716) * 180000);
-          await db.invoices.update(inv.id, { createdAt: restoredDate });
+      const exactTs = getExactHistoricalInvoiceTimestamp(inv.invoiceNumber);
+      if (exactTs !== undefined) {
+        if (inv.createdAt !== exactTs) {
+          await db.invoices.update(inv.id, { createdAt: exactTs });
         }
+      }
+    }
+
+    // 2. Heal customer DEBIT ledger timestamps linked to those historical invoices
+    const allLedgers = await db.ledger.toArray();
+    for (const led of allLedgers) {
+      if (!led.id || !led.invoiceNumber) continue;
+      const exactTs = getExactHistoricalInvoiceTimestamp(led.invoiceNumber);
+      if (exactTs !== undefined && led.createdAt !== exactTs) {
+        await db.ledger.update(led.id, { createdAt: exactTs });
+      }
+    }
+
+    // 3. Heal corrupted Dec-1 fallback timestamps on pre-Dec-1 synced vendor ledger rows
+    const dec1Start = Date.parse('2026-12-01T00:00:00+05:30');
+    const preDecFallback = Date.parse('2026-11-30T12:00:00+05:30');
+    const legacyVendorKeys = new Set([
+      'घर गृहस्थी_PURCHASE_1719.84',
+      'mhadev_PURCHASE_750',
+      'satish chaudhary_PURCHASE_1000',
+      'श्री राम ट्रेडिंग कंपनी_PURCHASE_3500',
+      'अग्रवाल ऑयल्स डिपो_PURCHASE_3100'
+    ]);
+    const allVL = await db.vendorLedger.toArray();
+    for (const vl of allVL) {
+      if (!vl.id || !vl.syncedToGoogle) continue;
+      const sig = `${(vl.vendorName || '').trim().toLowerCase()}_${(vl.type || '').toUpperCase()}_${Number(vl.amount) || 0}`;
+      if (legacyVendorKeys.has(sig) && (!vl.createdAt || vl.createdAt >= dec1Start)) {
+        await db.vendorLedger.update(vl.id, { createdAt: preDecFallback });
       }
     }
   } catch (err) {
@@ -157,12 +179,26 @@ export async function cleanupLocalDuplicates() {
       }
     }
 
-    // 3. Prune tombstoned db.vendorLedger entries
-    if (deletedVBSet.size > 0) {
-      const allVL = await db.vendorLedger.toArray();
-      for (const vl of allVL) {
-        if (vl.id && getVendorBillTombstoneKeys(vl).some((k) => deletedVBSet.has(k))) {
-          await db.vendorLedger.delete(vl.id);
+    // 3. Prune tombstoned AND duplicate db.vendorLedger entries
+    const allVL = await db.vendorLedger.toArray();
+    const vlMap = new Map<string, typeof allVL>();
+    for (const vl of allVL) {
+      if (!vl.id) continue;
+      if (deletedVBSet.size > 0 && getVendorBillTombstoneKeys(vl).some((k) => deletedVBSet.has(k))) {
+        await db.vendorLedger.delete(vl.id);
+        continue;
+      }
+      const key = getVendorLedgerDedupKey(vl);
+      const arr = vlMap.get(key) || [];
+      arr.push(vl);
+      vlMap.set(key, arr);
+    }
+    for (const [, list] of vlMap.entries()) {
+      if (list.length > 1) {
+        // Prefer lowest createdAt (preserves original timestamp instead of later sync-fallback duplicates)
+        list.sort((a, b) => (a.createdAt || Number.MAX_SAFE_INTEGER) - (b.createdAt || Number.MAX_SAFE_INTEGER) || (a.id || 0) - (b.id || 0));
+        for (let i = 1; i < list.length; i++) {
+          if (list[i].id) await db.vendorLedger.delete(list[i].id!);
         }
       }
     }

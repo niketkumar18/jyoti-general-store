@@ -1,6 +1,6 @@
 import { db } from '../db';
 import type { Invoice, Customer, InventoryItem, LedgerEntry, Vendor, VendorLedgerEntry, ShopSettings, UnitType, InvoiceItem, ProductCategory } from '../types';
-import { initialSettings, isHistoricalPastInvoice, cleanupLocalDuplicates } from '../db/seedData';
+import { initialSettings, isHistoricalPastInvoice, healCorruptedInvoiceDates, cleanupLocalDuplicates } from '../db/seedData';
 import { DEFAULT_CATEGORIES, createCategorySlug } from './categories';
 import {
   createSyncSerializer,
@@ -10,7 +10,9 @@ import {
   matchesVendorLedgerEntry,
   normalizeInvoiceNumber,
   getVendorBillTombstoneKeys,
-  mergeTombstoneLists
+  mergeTombstoneLists,
+  getExactHistoricalInvoiceTimestamp,
+  getVendorLedgerDedupKey
 } from './syncReconcile';
 
 export const KNOWN_CATEGORY_LABELS: Record<string, { nameHi: string; nameEn: string }> = {
@@ -52,6 +54,7 @@ export interface TwoWaySyncResult {
 }
 
 export const TOMBSTONE_CATEGORY_ID = '__DEN_TOMBSTONES__';
+export const DATES_CATEGORY_ID = '__DEN_DATES__';
 
 export async function getDeletedInvoiceNumbers(): Promise<Set<string>> {
   try {
@@ -438,6 +441,7 @@ function doGet(e) {
           var typeStr = String(rL[2]).toUpperCase();
           var isDebit = typeStr.indexOf('DEBIT') > -1 || typeStr.indexOf('उधार') > -1;
           ledgers.push({
+            dateStr: String(rL[0] || ''),
             createdAt: parseDateCell(rL[0]),
             customerName: String(rL[1]),
             type: isDebit ? 'DEBIT' : 'CREDIT',
@@ -545,6 +549,7 @@ function doGet(e) {
         var rVL = dataVL[vl];
         if (rVL[1]) {
           vendorLedgers.push({
+            dateStr: String(rVL[0] || ''),
             createdAt: parseDateCell(rVL[0]),
             vendorName: String(rVL[1]),
             type: String(rVL[2]).indexOf('खरीद') > -1 ? 'PURCHASE' : 'PAYMENT',
@@ -1345,9 +1350,12 @@ export async function getAllCategoriesForSync(): Promise<ProductCategory[]> {
       (c: ProductCategory) => Boolean(c && c.id && !String(c.id).startsWith('__DEN_'))
     );
     const list: ProductCategory[] = [...DEFAULT_CATEGORIES, ...customList];
-    const [delInv, delVB] = await Promise.all([
+    const [delInv, delVB, allInvs, allVL, savedDatesRec] = await Promise.all([
       getDeletedInvoiceNumbers(),
-      getDeletedVendorBills()
+      getDeletedVendorBills(),
+      db.invoices.toArray(),
+      db.vendorLedger.toArray(),
+      db.settings.get('cloud_record_dates')
     ]);
     if (delInv.size > 0 || delVB.size > 0) {
       list.push({
@@ -1357,6 +1365,42 @@ export async function getAllCategoriesForSync(): Promise<ProductCategory[]> {
         isDefault: false
       });
     }
+
+    const savedDates = (savedDatesRec?.value as { inv?: Record<string, number>; vl?: Record<string, number> }) || {};
+    const invDates: Record<string, number> = { ...(savedDates.inv || {}) };
+    const vlDates: Record<string, number> = { ...(savedDates.vl || {}) };
+
+    for (const inv of allInvs) {
+      if (!inv.invoiceNumber || !inv.createdAt) continue;
+      if (getExactHistoricalInvoiceTimestamp(inv.invoiceNumber) !== undefined) continue;
+      const k = normalizeInvoiceNumber(inv.invoiceNumber);
+      if (k && !delInv.has(k)) {
+        invDates[k] = inv.createdAt;
+      }
+    }
+    for (const vl of allVL) {
+      if (!vl.createdAt) continue;
+      const k = getVendorLedgerDedupKey(vl);
+      if (k) vlDates[k] = vl.createdAt;
+    }
+
+    const trimMap = (m: Record<string, number>, max = 300) => {
+      const entries = Object.entries(m);
+      if (entries.length <= max) return m;
+      return Object.fromEntries(entries.slice(-max));
+    };
+
+    const trimmedInv = trimMap(invDates);
+    const trimmedVl = trimMap(vlDates);
+    if (Object.keys(trimmedInv).length > 0 || Object.keys(trimmedVl).length > 0) {
+      list.push({
+        id: DATES_CATEGORY_ID,
+        nameHi: 'SYSTEM_RECORD_DATES',
+        nameEn: JSON.stringify({ inv: trimmedInv, vl: trimmedVl }),
+        isDefault: false
+      });
+    }
+
     return list;
   } catch (err) {
     return DEFAULT_CATEGORIES;
@@ -1779,11 +1823,19 @@ async function pullInternal(
     let updatedItemsCount = 0;
     let updatedVendorsCount = 0;
 
-    // 0. Merge Cloud Tombstones (Settings + Categories marker) with Local Tombstones FIRST
-    const localDeletedInvSet = await getDeletedInvoiceNumbers();
-    const localDeletedVBSet = await getDeletedVendorBills();
+    // 0. Merge Cloud Tombstones & Record Dates (Settings + Categories markers) FIRST
+    const [localDeletedInvSet, localDeletedVBSet, localDatesRec] = await Promise.all([
+      getDeletedInvoiceNumbers(),
+      getDeletedVendorBills(),
+      db.settings.get('cloud_record_dates')
+    ]);
     let cloudTombstoneInvs: string[] = [];
     let cloudTombstoneVBs: string[] = [];
+    const localDatesVal = (localDatesRec?.value as { inv?: Record<string, number>; vl?: Record<string, number> }) || {};
+    const cloudDateMap: { inv: Record<string, number>; vl: Record<string, number> } = {
+      inv: { ...(localDatesVal.inv || {}) },
+      vl: { ...(localDatesVal.vl || {}) }
+    };
 
     if (data.settings && typeof data.settings === 'object') {
       if (data.settings.deleted_invoices) {
@@ -1804,6 +1856,23 @@ async function pullInternal(
           if (Array.isArray(parsed?.vb)) {
             cloudTombstoneVBs = mergeTombstoneLists(cloudTombstoneVBs, parsed.vb);
           }
+        } catch {}
+      }
+      const datesMarker = data.categories.find((c: any) => String(c?.id || '').trim() === DATES_CATEGORY_ID);
+      if (datesMarker && datesMarker.nameEn) {
+        try {
+          const parsedDates = JSON.parse(String(datesMarker.nameEn));
+          if (parsedDates?.inv && typeof parsedDates.inv === 'object') {
+            for (const [k, v] of Object.entries(parsedDates.inv)) {
+              if (typeof v === 'number' && !isNaN(v)) cloudDateMap.inv[normalizeInvoiceNumber(k)] = v;
+            }
+          }
+          if (parsedDates?.vl && typeof parsedDates.vl === 'object') {
+            for (const [k, v] of Object.entries(parsedDates.vl)) {
+              if (typeof v === 'number' && !isNaN(v)) cloudDateMap.vl[k] = v;
+            }
+          }
+          await db.settings.put({ key: 'cloud_record_dates', value: cloudDateMap });
         } catch {}
       }
     }
@@ -1939,11 +2008,19 @@ async function pullInternal(
 
         const rawDate = cloudInv.dateStr || cloudInv.createdAt;
         const parsedCreatedAt = parseDateCell(rawDate);
-        const isCloudFallbackDate = Boolean(data.timestamp && Math.abs(parsedCreatedAt - data.timestamp) < 10000);
+        const isCloudFallbackDate = Boolean(data.timestamp && Math.abs(parsedCreatedAt - data.timestamp) < 60000);
+        const exactHistTs = getExactHistoricalInvoiceTimestamp(invNum);
+        const mappedInvTs = cloudDateMap.inv?.[normInvNum];
         const isPastInvoice = isHistoricalPastInvoice(invNum);
-        const safeCreatedAt = (isCloudFallbackDate && isPastInvoice)
-          ? (exists?.createdAt || new Date(2026, 10, 27, 21, 0, 0).getTime())
-          : (exists?.createdAt || parsedCreatedAt);
+        const safeCreatedAt = exactHistTs !== undefined
+          ? exactHistTs
+          : cloudInv.dateStr
+            ? parsedCreatedAt
+            : mappedInvTs !== undefined
+              ? mappedInvTs
+              : (isCloudFallbackDate && isPastInvoice)
+                ? (exists?.createdAt || new Date(2026, 10, 27, 21, 0, 0).getTime())
+                : (exists?.createdAt || parsedCreatedAt);
 
         // Auto-create customer if missing so all devices have identical customer records
         const cMob = cloudInv.customerMobile ? String(cloudInv.customerMobile).trim() : '';
@@ -2026,10 +2103,11 @@ async function pullInternal(
           if (exists.discount !== cloudInv.discount) updates.discount = cloudInv.discount || 0;
           if (exists.customerName !== cloudInv.customerName) updates.customerName = cloudInv.customerName || exists.customerName;
           if (cloudInv.customerMobile && exists.customerMobile !== cloudInv.customerMobile) updates.customerMobile = cloudInv.customerMobile;
-          if (exists.createdAt && isCloudFallbackDate) {
+          if (exists.createdAt && isCloudFallbackDate && exactHistTs === undefined && mappedInvTs === undefined) {
             // Keep existing local createdAt to prevent fake today sales!
           } else if (exists.createdAt !== safeCreatedAt) {
             updates.createdAt = safeCreatedAt;
+            exists.createdAt = safeCreatedAt;
           }
 
           if (Object.keys(updates).length > 0) {
@@ -2103,7 +2181,18 @@ async function pullInternal(
           continue;
         }
 
-        const parsedCreatedAt = parseDateCell(cloudLed.createdAt);
+        const matchedInv = cleanInvNum
+          ? allLocalInvoices.find(i => (i.invoiceNumber && normalizeInvoiceNumber(i.invoiceNumber) === normalizeInvoiceNumber(cleanInvNum)))
+          : undefined;
+        const exactHistLedTs = cleanInvNum ? getExactHistoricalInvoiceTimestamp(cleanInvNum) : undefined;
+        const mappedLedInvTs = cleanInvNum ? cloudDateMap.inv?.[normalizeInvoiceNumber(cleanInvNum)] : undefined;
+        const rawLedDate = cloudLed.dateStr || cloudLed.createdAt;
+        const parsedRawLedTs = parseDateCell(rawLedDate);
+        const parsedCreatedAt = exactHistLedTs !== undefined
+          ? exactHistLedTs
+          : mappedLedInvTs !== undefined
+            ? mappedLedInvTs
+            : (matchedInv?.createdAt || parsedRawLedTs);
         const cName = cloudLed.customerName ? String(cloudLed.customerName).trim().toLowerCase() : '';
 
         // Auto-create customer from ledger if missing so all devices stay in sync
@@ -2129,7 +2218,6 @@ async function pullInternal(
         const matchedCust = cName ? customerMapByName.get(cName) : undefined;
         const resolvedCustomerId = matchedCust?.id || 0;
 
-        const matchedInv = cleanInvNum ? allLocalInvoices.find(i => (i.invoiceNumber && i.invoiceNumber.trim() === cleanInvNum)) : undefined;
         const billId = matchedInv?.id;
         const ledgerItems = matchedInv?.items && matchedInv.items.length > 0 
           ? matchedInv.items 
@@ -2291,31 +2379,33 @@ async function pullInternal(
 
     // F. Sync VendorLedger from Cloud (Deduplicated & Tombstone-Protected)
     if (Array.isArray(data.vendorLedgers)) {
-      const allLocalVL = await db.vendorLedger.toArray();
+      const rawLocalVL = await db.vendorLedger.toArray();
 
-      // Auto-prune any local tombstoned or duplicate vendor ledger entries
-      const localVLByBill = new Map<string, VendorLedgerEntry[]>();
-      for (const vl of allLocalVL) {
-        if (vl.id && getVendorBillTombstoneKeys(vl).some((k) => deletedVendorBillsSet.has(k))) {
+      // Auto-prune any local tombstoned or duplicate vendor ledger entries using composite key
+      const localVLByKey = new Map<string, VendorLedgerEntry[]>();
+      for (const vl of rawLocalVL) {
+        if (!vl.id) continue;
+        if (getVendorBillTombstoneKeys(vl).some((k) => deletedVendorBillsSet.has(k))) {
           await db.vendorLedger.delete(vl.id);
           continue;
         }
-        if (vl.billNumber && vl.type === 'PURCHASE') {
-          const k = `${vl.vendorId || vl.vendorName}_${vl.billNumber.trim()}`;
-          const arr = localVLByBill.get(k) || [];
-          arr.push(vl);
-          localVLByBill.set(k, arr);
-        }
+        const k = getVendorLedgerDedupKey(vl);
+        const arr = localVLByKey.get(k) || [];
+        arr.push(vl);
+        localVLByKey.set(k, arr);
       }
-      for (const [, list] of localVLByBill.entries()) {
+
+      const allLocalVL: VendorLedgerEntry[] = [];
+      for (const [, list] of localVLByKey.entries()) {
         if (list.length > 1) {
-          list.sort((a, b) => (b.id || 0) - (a.id || 0));
+          list.sort((a, b) => (a.createdAt || Number.MAX_SAFE_INTEGER) - (b.createdAt || Number.MAX_SAFE_INTEGER) || (a.id || 0) - (b.id || 0));
           for (let i = 1; i < list.length; i++) {
             if (list[i].id) {
               await db.vendorLedger.delete(list[i].id!);
             }
           }
         }
+        if (list[0]) allLocalVL.push(list[0]);
       }
 
       const allLocalVendors = await db.vendors.toArray();
@@ -2325,7 +2415,7 @@ async function pullInternal(
       for (let k = data.vendorLedgers.length - 1; k >= 0; k--) {
         const vl = data.vendorLedgers[k];
         if (vl && vl.vendorName) {
-          const kKey = `${vl.vendorName}_${vl.type}_${vl.amount}_${vl.billNumber || ''}_${vl.description || ''}`;
+          const kKey = getVendorLedgerDedupKey(vl);
           if (!seenVLKeys.has(kKey)) {
             seenVLKeys.add(kKey);
             cleanVL.push(vl);
@@ -2334,20 +2424,30 @@ async function pullInternal(
       }
       cleanVL.reverse();
 
+      const preDecFallback = Date.parse('2026-11-30T12:00:00+05:30');
+
       for (const cloudVL of cleanVL) {
         if (getVendorBillTombstoneKeys(cloudVL).some((k) => deletedVendorBillsSet.has(k))) {
           continue;
         }
 
-        const parsedCreatedAt = parseDateCell(cloudVL.createdAt);
-        const existing = allLocalVL.find((l) =>
-          l.vendorName === cloudVL.vendorName &&
-          l.type === cloudVL.type &&
-          Number(l.amount) === Number(cloudVL.amount) &&
-          (cloudVL.billNumber
-            ? l.billNumber === cloudVL.billNumber
-            : (l.description || '') === (cloudVL.description || '') && Math.abs((l.createdAt || 0) - parsedCreatedAt) < 5000)
-        );
+        const cloudVLKey = getVendorLedgerDedupKey(cloudVL);
+        const rawVLDate = cloudVL.dateStr || cloudVL.createdAt;
+        const parsedVLCreatedAt = parseDateCell(rawVLDate);
+        const isVLFallback = Boolean(data.timestamp && Math.abs(parsedVLCreatedAt - data.timestamp) < 60000);
+        const mappedVLTs = cloudDateMap.vl?.[cloudVLKey];
+
+        const existing = allLocalVL.find((l) => getVendorLedgerDedupKey(l) === cloudVLKey);
+
+        const safeVLCreatedAt = cloudVL.dateStr
+          ? parsedVLCreatedAt
+          : mappedVLTs !== undefined
+            ? mappedVLTs
+            : isVLFallback
+              ? (existing?.createdAt && existing.createdAt < Date.parse('2026-12-01T00:00:00+05:30')
+                  ? existing.createdAt
+                  : preDecFallback)
+              : parsedVLCreatedAt;
 
         const matchedVendor = allLocalVendors.find(v =>
           matchesVendorLedgerEntry(v, { vendorId: 0, vendorName: cloudVL.vendorName })
@@ -2365,12 +2465,25 @@ async function pullInternal(
             description: cloudVL.description || '',
             runningBalance: Number(cloudVL.runningBalance) || 0,
             syncedToGoogle: true,
-            createdAt: parsedCreatedAt
+            createdAt: safeVLCreatedAt
           };
           const newId = await db.vendorLedger.add(newVLEntry);
           allLocalVL.push({ ...newVLEntry, id: newId });
-        } else if (existing.id && (!existing.vendorId || existing.vendorId === 0) && matchedVendor?.id) {
-          await db.vendorLedger.update(existing.id, { vendorId: matchedVendor.id });
+        } else if (existing.id) {
+          const updates: Partial<VendorLedgerEntry> = {};
+          if ((!existing.vendorId || existing.vendorId === 0) && matchedVendor?.id) {
+            updates.vendorId = matchedVendor.id;
+          }
+          if (mappedVLTs !== undefined && existing.createdAt !== mappedVLTs) {
+            updates.createdAt = mappedVLTs;
+          } else if (cloudVL.dateStr && !isVLFallback && existing.createdAt !== parsedVLCreatedAt) {
+            updates.createdAt = parsedVLCreatedAt;
+          } else if (isVLFallback && (!existing.createdAt || existing.createdAt >= Date.parse('2026-12-01T00:00:00+05:30')) && existing.createdAt !== safeVLCreatedAt) {
+            updates.createdAt = safeVLCreatedAt;
+          }
+          if (Object.keys(updates).length > 0) {
+            await db.vendorLedger.update(existing.id, updates);
+          }
         }
       }
 
@@ -2484,7 +2597,8 @@ async function pullInternal(
       }
     }
 
-    // 7. Auto-repair and link any orphaned invoices/ledgers to local customers & vendors
+    // 10. Auto-heal dates, repair orphaned links, and prune local duplicates
+    await healCorruptedInvoiceDates();
     await repairCustomerLinks();
     await cleanupLocalDuplicates();
 

@@ -488,16 +488,45 @@ test('tombstone helpers normalize keys, deduplicate merges, and guard fresh loca
   assert.equal(custStore.rows[0].currentBalance, 0);
 });
 
-test('isHistoricalPastInvoice correctly categorizes past invoices vs today invoices', async () => {
-  const { isHistoricalPastInvoice } = await import('../src/utils/syncReconcile.ts');
-  // Past invoices: DEN-, INV-, MJ/SL/1 to MJ/SL/715
+test('isHistoricalPastInvoice & exact historical invoice dates prevent Nov bills from leaking into Dec 1', async () => {
+  const {
+    isHistoricalPastInvoice,
+    getExactHistoricalInvoiceTimestamp,
+    getVendorLedgerDedupKey
+  } = await import('../src/utils/syncReconcile.ts');
+
+  // Historical invoices through Nov 30, 2026 (up to MJ/SL/729)
   assert.equal(isHistoricalPastInvoice('DEN-1001'), true);
   assert.equal(isHistoricalPastInvoice('INV-1001'), true);
   assert.equal(isHistoricalPastInvoice('MJ/SL/671'), true);
-  assert.equal(isHistoricalPastInvoice('MJ/SL/715'), true);
+  assert.equal(isHistoricalPastInvoice('MJ/SL/716'), true);
+  assert.equal(isHistoricalPastInvoice('MJ/SL/728'), true);
+  assert.equal(isHistoricalPastInvoice('MJ/SL/729'), true);
 
-  // Today's invoices: MJ/SL/716 through MJ/SL/727 and beyond
-  assert.equal(isHistoricalPastInvoice('MJ/SL/716'), false);
-  assert.equal(isHistoricalPastInvoice('MJ/SL/727'), false);
-  assert.equal(isHistoricalPastInvoice('MJ/SL/728'), false);
+  // Dec 1+ new invoices
+  assert.equal(isHistoricalPastInvoice('MJ/SL/730'), false);
+
+  // Exact timestamp checks (all must fall before Dec 1, 2026 00:00 IST)
+  const dec1Start = Date.parse('2026-12-01T00:00:00+05:30');
+  assert.equal(getExactHistoricalInvoiceTimestamp('DEN-1001'), Date.parse('2026-11-19T13:02:31+05:30'));
+  assert.equal(getExactHistoricalInvoiceTimestamp('MJ/SL/716'), Date.parse('2026-11-28T11:27:52+05:30'));
+  assert.equal(getExactHistoricalInvoiceTimestamp('MJ/SL/729'), Date.parse('2026-11-30T12:21:47+05:30'));
+  assert.ok((getExactHistoricalInvoiceTimestamp('MJ/SL/729') || 0) < dec1Start);
+  assert.equal(getExactHistoricalInvoiceTimestamp('MJ/SL/730'), undefined);
+
+  // VendorLedger dedup key ignores blank vs undefined billNumber and trims whitespace/case
+  const k1 = getVendorLedgerDedupKey({
+    vendorName: ' SATISH CHAUDHARY ',
+    type: 'PURCHASE',
+    amount: 1000,
+    billNumber: '',
+    description: 'माल खरीद: थाली 30'
+  });
+  const k2 = getVendorLedgerDedupKey({
+    vendorName: 'satish chaudhary',
+    type: 'purchase',
+    amount: 1000,
+    description: 'माल खरीद: थाली 30'
+  });
+  assert.equal(k1, k2);
 });

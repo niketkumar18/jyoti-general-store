@@ -36,6 +36,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useSettings } from '../../context/SettingsContext';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { parseDateCell } from '../../utils/googleSheetsSync';
+import { getVendorLedgerDedupKey, normalizeInvoiceNumber } from '../../utils/syncReconcile';
 import { deleteCustomerInvoice } from '../../utils/billManager';
 import { VendorPurchaseModal } from '../khata/VendorPurchaseModal';
 import { ReceivePaymentModal } from '../khata/ReceivePaymentModal';
@@ -117,7 +118,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
     const seenInvNums = new Set<string>();
 
     invoices.forEach((inv) => {
-      const invNum = inv.invoiceNumber ? inv.invoiceNumber.trim() : `id_${inv.id}`;
+      const invNum = inv.invoiceNumber ? normalizeInvoiceNumber(inv.invoiceNumber) : `id_${inv.id}`;
       if (seenInvNums.has(invNum)) return;
       seenInvNums.add(invNum);
 
@@ -181,10 +182,12 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
 
     const list: UnifiedTx[] = [];
     const seenTxInvs = new Set<string>();
+    const seenCustPayKeys = new Set<string>();
+    const seenVLKeys = new Set<string>();
 
     // Invoices
     invoices.forEach((inv) => {
-      const invNum = inv.invoiceNumber ? inv.invoiceNumber.trim() : `id_${inv.id}`;
+      const invNum = inv.invoiceNumber ? normalizeInvoiceNumber(inv.invoiceNumber) : `id_${inv.id}`;
       if (seenTxInvs.has(invNum)) return;
       seenTxInvs.add(invNum);
 
@@ -210,12 +213,16 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
     customerLedgerEntries.forEach((e) => {
       if (e.type === 'CREDIT') {
         const cName = e.customerName?.trim().toLowerCase();
+        const ts = parseDateCell(e.createdAt);
+        const payKey = `${cName}_${e.amount}_${(e.paymentMode || '').trim()}_${(e.description || '').trim()}_${Math.floor(ts / 60000)}`;
+        if (seenCustPayKeys.has(payKey)) return;
+        seenCustPayKeys.add(payKey);
         const matchedCust = cName ? customerMapByName.get(cName) : undefined;
         list.push({
           id: `pay-${e.id}`,
           title: e.customerName,
           subtitle: `पेमेंट-इन जमा (${e.paymentMode || 'नकद'})`,
-          date: parseDateCell(e.createdAt),
+          date: ts,
           amount: e.amount,
           type: 'CUSTOMER_PAYMENT',
           isDue: false,
@@ -224,8 +231,12 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
       }
     });
 
-    // Vendor purchases & payments
+    // Vendor purchases & payments (deduplicated)
     vendorLedgerEntries.forEach((v) => {
+      const vlKey = getVendorLedgerDedupKey(v);
+      if (seenVLKeys.has(vlKey)) return;
+      seenVLKeys.add(vlKey);
+
       const vName = v.vendorName?.trim().toLowerCase();
       const matchedVend = vName ? vendorMapByName.get(vName) : undefined;
       if (v.type === 'PURCHASE') {

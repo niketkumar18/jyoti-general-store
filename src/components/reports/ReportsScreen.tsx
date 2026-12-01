@@ -24,6 +24,7 @@ import {
 import { db } from '../../db';
 import { useLanguage } from '../../context/LanguageContext';
 import { formatCurrency } from '../../utils/formatters';
+import { normalizeInvoiceNumber } from '../../utils/syncReconcile';
 import { CreditBadge } from '../common/CreditBadge';
 import { useCategories } from '../../utils/categories';
 import { 
@@ -58,18 +59,18 @@ export const ReportsScreen: React.FC = () => {
   const [selectedYear, setSelectedYear] = useState<number>(today.getFullYear());
 
   const invoices = useLiveQuery(() => db.invoices.toArray()) || [];
-  const ledgerEntries = useLiveQuery(() => db.ledger.toArray()) || [];
+  const rawLedgerEntries = useLiveQuery(() => db.ledger.toArray()) || [];
   const customers = useLiveQuery(() => db.customers.toArray()) || [];
   const inventoryItems = useLiveQuery(() => db.items.toArray()) || [];
   const vendors = useLiveQuery(() => db.vendors.toArray()) || [];
   const vendorLedgerEntries = useLiveQuery(() => db.vendorLedger.toArray()) || [];
 
-  // Deduplicate invoices by invoiceNumber (ensures Reports NEVER shows duplicate entries for one invoice)
+  // Deduplicate invoices case-insensitively by invoiceNumber
   const uniqueInvoices = useMemo(() => {
     const seen = new Set<string>();
     const list: typeof invoices = [];
     for (const inv of invoices) {
-      const invNum = inv.invoiceNumber ? inv.invoiceNumber.trim() : `id_${inv.id}`;
+      const invNum = inv.invoiceNumber ? normalizeInvoiceNumber(inv.invoiceNumber) : `id_${inv.id}`;
       if (!seen.has(invNum)) {
         seen.add(invNum);
         list.push(inv);
@@ -77,6 +78,23 @@ export const ReportsScreen: React.FC = () => {
     }
     return list;
   }, [invoices]);
+
+  // Deduplicate customer ledger entries so credit recoveries never double-count
+  const ledgerEntries = useMemo(() => {
+    const seen = new Set<string>();
+    const list: typeof rawLedgerEntries = [];
+    for (const led of rawLedgerEntries) {
+      const invNum = led.invoiceNumber ? normalizeInvoiceNumber(led.invoiceNumber) : '';
+      const key = invNum && led.type === 'DEBIT'
+        ? `inv_${invNum}`
+        : `${(led.customerName || '').trim().toLowerCase()}_${led.type}_${led.amount}_${(led.description || '').trim()}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        list.push(led);
+      }
+    }
+    return list;
+  }, [rawLedgerEntries]);
 
   // Dual Audit & Balance Sheet Metrics (Shop Solvency & Position)
   const totalCustomerUdhar = useMemo(() => {

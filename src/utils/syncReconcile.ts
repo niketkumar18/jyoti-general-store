@@ -229,17 +229,105 @@ export function matchesCustomerLedgerEntry(
   return Boolean(targetName && (entry.customerName || '').trim().toLowerCase() === targetName);
 }
 
+// Exact IST timestamps from the store's Google Sheet for Nov 18–30, 2026 bills
+// so legacy Apps Script fallback dates can never shift historical bills into "today".
+const HISTORICAL_INVOICE_ISO: Record<string, string> = {
+  'DEN-1001': '2026-11-19T13:02:31+05:30',
+  'DEN-1002': '2026-11-18T00:36:53+05:30',
+  'DEN-1003': '2026-11-18T11:21:13+05:30',
+  'DEN-1004': '2026-11-18T11:21:28+05:30',
+  'DEN-1005': '2026-11-18T11:01:21+05:30',
+  'DEN-1006': '2026-11-18T12:14:34+05:30',
+  'MJ/SL/671': '2026-11-18T15:09:50+05:30',
+  'MJ/SL/672': '2026-11-18T15:16:48+05:30',
+  'MJ/SL/673': '2026-11-18T15:30:31+05:30',
+  'MJ/SL/674': '2026-11-18T22:09:37+05:30',
+  'MJ/SL/675': '2026-11-19T18:29:35+05:30',
+  'MJ/SL/676': '2026-11-19T18:48:13+05:30',
+  'MJ/SL/677': '2026-11-19T19:30:50+05:30',
+  'MJ/SL/678': '2026-11-19T19:31:20+05:30',
+  'MJ/SL/679': '2026-11-18T22:20:06+05:30',
+  'MJ/SL/680': '2026-11-18T22:21:44+05:30',
+  'MJ/SL/682': '2026-11-19T13:46:12+05:30',
+  'MJ/SL/683': '2026-11-19T14:20:02+05:30',
+  'MJ/SL/684': '2026-11-19T14:54:42+05:30',
+  'MJ/SL/689': '2026-11-19T15:21:48+05:30',
+  'MJ/SL/690': '2026-11-19T18:27:22+05:30',
+  'MJ/SL/691': '2026-11-19T18:29:16+05:30',
+  'MJ/SL/692': '2026-11-19T18:33:53+05:30',
+  'MJ/SL/694': '2026-11-19T21:40:34+05:30',
+  'MJ/SL/695': '2026-11-19T21:47:10+05:30',
+  'MJ/SL/696': '2026-11-19T21:48:56+05:30',
+  'MJ/SL/697': '2026-11-20T13:21:03+05:30',
+  'MJ/SL/698': '2026-11-20T18:42:30+05:30',
+  'MJ/SL/699': '2026-11-21T20:27:04+05:30',
+  'MJ/SL/700': '2026-11-21T20:31:27+05:30',
+  'MJ/SL/701': '2026-11-21T21:01:09+05:30',
+  'MJ/SL/702': '2026-11-21T21:01:41+05:30',
+  'MJ/SL/703': '2026-11-21T21:30:15+05:30',
+  'MJ/SL/704': '2026-11-21T21:32:19+05:30',
+  'MJ/SL/705': '2026-11-22T20:34:24+05:30',
+  'MJ/SL/706': '2026-11-23T16:19:50+05:30',
+  'MJ/SL/707': '2026-11-24T10:15:26+05:30',
+  'MJ/SL/708': '2026-11-26T14:16:21+05:30',
+  'MJ/SL/709': '2026-11-26T16:02:40+05:30',
+  'MJ/SL/710': '2026-11-26T18:27:08+05:30',
+  'MJ/SL/711': '2026-11-26T18:21:32+05:30',
+  'MJ/SL/712': '2026-11-27T18:21:15+05:30',
+  'MJ/SL/713': '2026-11-27T18:57:18+05:30',
+  'MJ/SL/714': '2026-11-27T19:41:45+05:30',
+  'MJ/SL/715': '2026-11-27T21:16:04+05:30',
+  'MJ/SL/716': '2026-11-28T11:27:52+05:30',
+  'MJ/SL/717': '2026-11-28T11:28:46+05:30',
+  'MJ/SL/718': '2026-11-28T14:58:48+05:30',
+  'MJ/SL/719': '2026-11-28T19:00:30+05:30',
+  'MJ/SL/720': '2026-11-28T19:17:20+05:30',
+  'MJ/SL/721': '2026-11-28T19:25:06+05:30',
+  'MJ/SL/722': '2026-11-28T19:35:07+05:30',
+  'MJ/SL/723': '2026-11-28T19:31:50+05:30',
+  'MJ/SL/724': '2026-11-28T21:20:41+05:30',
+  'MJ/SL/725': '2026-11-29T09:56:27+05:30',
+  'MJ/SL/726': '2026-11-29T17:11:06+05:30',
+  'MJ/SL/727': '2026-11-29T20:08:03+05:30',
+  'MJ/SL/728': '2026-11-30T12:15:08+05:30',
+  'MJ/SL/729': '2026-11-30T12:21:47+05:30'
+};
+
+export function getExactHistoricalInvoiceTimestamp(invNum?: string): number | undefined {
+  if (!invNum) return undefined;
+  const iso = HISTORICAL_INVOICE_ISO[invNum.trim().toUpperCase()];
+  if (!iso) return undefined;
+  const ts = Date.parse(iso);
+  return isNaN(ts) ? undefined : ts;
+}
+
 export function isHistoricalPastInvoice(invNum?: string): boolean {
   if (!invNum) return false;
   const clean = invNum.trim().toUpperCase();
+  if (HISTORICAL_INVOICE_ISO[clean]) return true;
   if (clean.startsWith('DEN-') || clean.startsWith('INV-')) return true;
   const match = clean.match(/MJ\/SL\/(\d+)/i);
   if (match) {
     const seq = parseInt(match[1], 10);
-    // Invoices up to MJ/SL/715 were created on past dates (before Nov 29, 2026)
-    if (seq <= 715) return true;
+    // Invoices up to MJ/SL/729 were created on or before Nov 30, 2026
+    if (seq <= 729) return true;
   }
   return false;
+}
+
+export function getVendorLedgerDedupKey(entry: {
+  vendorName?: string;
+  type?: string;
+  amount?: number;
+  billNumber?: string;
+  description?: string;
+}): string {
+  const vendor = String(entry.vendorName || '').trim().toLowerCase();
+  const type = String(entry.type || '').trim().toUpperCase();
+  const amt = Number(entry.amount) || 0;
+  const billNo = String(entry.billNumber || '').trim().toUpperCase();
+  const desc = String(entry.description || '').trim();
+  return `${vendor}_${type}_${amt}_${billNo}_${desc}`;
 }
 
 export function normalizeInvoiceNumber(invNum?: string): string {
