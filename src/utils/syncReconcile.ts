@@ -247,7 +247,16 @@ export function computeManishJhaNetDue(
     dueAmount?: number;
   }>,
   deletedInvSet: Set<string>,
-  manishCustomerId?: number
+  manishCustomerId?: number,
+  creditLedgers: Array<{
+    customerId?: number;
+    customerName?: string;
+    type?: string;
+    amount?: number;
+    invoiceNumber?: string;
+    runningBalance?: number;
+    syncedToGoogle?: boolean;
+  }> = []
 ): number {
   const seenInv = new Set<string>();
   let unpaidBillsDue = 0;
@@ -255,26 +264,110 @@ export function computeManishJhaNetDue(
   const targetNorm = normalizeCustomerName('मनीष झा');
   const aliasNorm = normalizeCustomerName('manish jha');
 
+  const isManishNameOrId = (custId?: number, custName?: string, custMob?: string) => {
+    const cNorm = normalizeCustomerName(custName);
+    const mobDigits = normalizeMobileDigits(custMob);
+    return (
+      (manishCustomerId !== undefined && custId === manishCustomerId) ||
+      cNorm === targetNorm ||
+      cNorm === aliasNorm ||
+      mobDigits === '8579881958'
+    );
+  };
+
   for (const inv of invoices) {
     const invNum = inv.invoiceNumber ? normalizeInvoiceNumber(inv.invoiceNumber) : '';
     if (!invNum || invNum.startsWith('INV-') || deletedInvSet.has(invNum)) continue;
     if (seenInv.has(invNum)) continue;
-
-    const cNorm = normalizeCustomerName(inv.customerName);
-    const mobDigits = normalizeMobileDigits(inv.customerMobile);
-    const isManish =
-      (manishCustomerId !== undefined && inv.customerId === manishCustomerId) ||
-      cNorm === targetNorm ||
-      cNorm === aliasNorm ||
-      mobDigits === '8579881958';
-    if (!isManish) continue;
+    if (!isManishNameOrId(inv.customerId, inv.customerName, inv.customerMobile)) continue;
 
     seenInv.add(invNum);
     if (invNum === 'MJ/SL/673') hasBill673 = true;
     unpaidBillsDue += Number(inv.dueAmount) || 0;
   }
 
-  return Math.max(0, Number((unpaidBillsDue - (hasBill673 ? 80 : 0)).toFixed(2)));
+  // Subtract real CREDIT payments while ignoring the 3 legacy pre-Nov-30 exact-zero settlements (560, 80, 125)
+  const legacyZeroCreditsRemaining = new Set([560, 80, 125]);
+  let realCredits = 0;
+  for (const led of creditLedgers) {
+    if (led.type !== 'CREDIT') continue;
+    if (!isManishNameOrId(led.customerId, led.customerName)) continue;
+    const amt = Number(led.amount) || 0;
+    if (
+      amt > 0 &&
+      !led.invoiceNumber &&
+      Number(led.runningBalance) === 0 &&
+      led.syncedToGoogle !== false &&
+      legacyZeroCreditsRemaining.has(amt)
+    ) {
+      legacyZeroCreditsRemaining.delete(amt);
+      continue;
+    }
+    realCredits += amt;
+  }
+
+  return Math.max(0, Number((unpaidBillsDue - (hasBill673 ? 80 : 0) - realCredits).toFixed(2)));
+}
+
+/**
+ * Fixes Dec 1–11, 2026 timestamps that Google Sheets US-locale parsed as MM/DD/YYYY
+ * (e.g. "02/12/2026" parsed as Feb 12, 2026) back to Dec 2, 2026.
+ * Safe because the store has no pre-Nov-2026 records in Jan–Nov 2026.
+ */
+export function fixSwappedDecemberTimestamp(ts: number, hasExplicitDateStr = false): number {
+  if (hasExplicitDateStr || !ts || isNaN(ts)) return ts;
+  const d = new Date(ts);
+  if (d.getFullYear() === 2026 && d.getDate() === 12 && d.getMonth() >= 0 && d.getMonth() <= 10) {
+    const fixed = new Date(
+      2026,
+      11,
+      d.getMonth() + 1,
+      d.getHours(),
+      d.getMinutes(),
+      d.getSeconds(),
+      d.getMilliseconds()
+    );
+    return fixed.getTime();
+  }
+  return ts;
+}
+
+/**
+ * Builds a collision-free deduplication key for customer ledger entries.
+ * Keeps distinct CREDIT payments on different minutes/dates even when amounts match.
+ */
+export function getCustomerLedgerDedupKey(
+  entry: {
+    customerName?: string;
+    type?: string;
+    amount?: number;
+    paymentMode?: string;
+    invoiceNumber?: string;
+    billId?: number;
+    description?: string;
+    createdAt?: number;
+  },
+  knownCustomerNames?: Set<string>,
+  includeCustomerPrefix = false
+): string {
+  const invNum = entry.invoiceNumber ? normalizeInvoiceNumber(entry.invoiceNumber) : '';
+  const matchInv =
+    !invNum && entry.description
+      ? String(entry.description).match(/बिल\s*#?([A-Za-z0-9\/\-_]+)/i)
+      : null;
+  const effectiveInvNum = invNum || (matchInv ? normalizeInvoiceNumber(matchInv[1]) : '');
+
+  if (effectiveInvNum && entry.type === 'DEBIT') {
+    return `inv_${effectiveInvNum}`;
+  }
+  if (entry.billId && entry.type === 'DEBIT') {
+    return `bill_${entry.billId}`;
+  }
+  const custNorm = includeCustomerPrefix
+    ? `${normalizeCustomerName(resolveCustomerAlias(entry.customerName, knownCustomerNames))}_`
+    : '';
+  const minuteBucket = entry.createdAt ? Math.floor(Number(entry.createdAt) / 60000) : 0;
+  return `${custNorm}${entry.type}_${Number(entry.amount) || 0}_${String(entry.paymentMode || '').trim()}_${String(entry.description || '').trim()}_${minuteBucket}`;
 }
 
 // Exact IST timestamps from the store's Google Sheet for Nov 18–30, 2026 bills
@@ -423,7 +516,8 @@ export const INITIAL_CLEANUP_CUSTOMER_NAMES = [
   'विक्रम यादव (ठेकेदार)',
   'सोनू शर्मा (पंडित जी)',
   'दिनेश कुमार साहू',
-  'रमेश कुमार (वर्मा जी)'
+  'रमेश कुमार (वर्मा जी)',
+  'सुनील गुप्ता (दुकान वाले)'
 ];
 
 export function normalizeCustomerName(name?: string): string {

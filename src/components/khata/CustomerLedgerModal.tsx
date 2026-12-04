@@ -21,7 +21,7 @@ import { db } from '../../db';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { CreditBadge } from '../common/CreditBadge';
 import { openWhatsAppReminder } from '../../utils/whatsapp';
-import { matchesCustomerLedgerEntry, normalizeCustomerName, normalizeMobileDigits, resolveCustomerAlias } from '../../utils/syncReconcile';
+import { matchesCustomerLedgerEntry, normalizeCustomerName, normalizeMobileDigits, resolveCustomerAlias, getCustomerLedgerDedupKey } from '../../utils/syncReconcile';
 import { ReceivePaymentModal } from './ReceivePaymentModal';
 import { InvoiceViewModal } from '../bill/InvoiceViewModal';
 import { CustomerBillEditModal } from '../bill/CustomerBillEditModal';
@@ -127,25 +127,13 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
     return map;
   }, [customerInvoices]);
 
-  // Deduplicate ledger entries (by billId, invoiceNumber, or customer+amount+description)
-  // Ensures customer view khata NEVER shows multiple entries for one bill!
+  // Deduplicate ledger entries (by billId, invoiceNumber, or minute-bucketed CREDIT payment key)
+  // Ensures customer view khata NEVER collapses distinct CREDIT payments of the same amount!
   const uniqueLedgerEntries = useMemo(() => {
     const seen = new Set<string>();
     const result: LedgerEntry[] = [];
     for (const entry of ledgerEntries) {
-      const invNum = entry.invoiceNumber?.trim().toUpperCase() || '';
-      const matchInv = !invNum && entry.description ? entry.description.match(/बिल\s*#?([A-Za-z0-9\/\-_]+)/i) : null;
-      const effectiveInvNum = invNum || (matchInv ? matchInv[1].trim().toUpperCase() : '');
-
-      let key = '';
-      if (effectiveInvNum && entry.type === 'DEBIT') {
-        key = `inv_${effectiveInvNum}`;
-      } else if (entry.billId && entry.type === 'DEBIT') {
-        key = `bill_${entry.billId}`;
-      } else {
-        key = `${entry.type}_${entry.amount}_${entry.paymentMode || ''}_${(entry.description || '').trim()}`;
-      }
-
+      const key = getCustomerLedgerDedupKey(entry);
       if (!seen.has(key)) {
         seen.add(key);
         result.push(entry);

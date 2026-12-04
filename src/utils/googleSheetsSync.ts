@@ -1,6 +1,6 @@
 import { db } from '../db';
 import type { Invoice, Customer, InventoryItem, LedgerEntry, Vendor, VendorLedgerEntry, ShopSettings, UnitType, InvoiceItem, ProductCategory } from '../types';
-import { initialSettings, isHistoricalPastInvoice, healCorruptedInvoiceDates, cleanupLocalDuplicates } from '../db/seedData';
+import { initialSettings, isHistoricalPastInvoice, healCorruptedInvoiceDates, cleanupLocalDuplicates, purgeSampleDemoDataIfPresent } from '../db/seedData';
 import { DEFAULT_CATEGORIES, createCategorySlug } from './categories';
 import { calculateRiskLevel } from './formatters';
 import {
@@ -18,7 +18,9 @@ import {
   normalizeMobileDigits,
   INITIAL_CLEANUP_CUSTOMER_NAMES,
   resolveCustomerAlias,
-  computeManishJhaNetDue
+  computeManishJhaNetDue,
+  fixSwappedDecemberTimestamp,
+  getCustomerLedgerDedupKey
 } from './syncReconcile';
 
 export const KNOWN_CATEGORY_LABELS: Record<string, { nameHi: string; nameEn: string }> = {
@@ -1838,21 +1840,27 @@ export async function repairCustomerLinks(options?: {
       }
     }
 
-    // 2b. Reconcile Manish Jha (मनीष झा) balance when alias bills were linked and currentBalance is 0
+    // 2b. Reconcile Manish Jha (मनीष झा) balance whenever alias bills exist and local balance dropped below net unpaid bills
     if (options?.allowBalanceRepair !== false) {
       const manishCust = custByName.get(normalizeCustomerName('मनीष झा'));
       if (manishCust && manishCust.id) {
-        const cloudConfirmed = await db.settings.get('manish_jha_cloud_repaired_v2');
-        if (!cloudConfirmed && (Number(manishCust.currentBalance) || 0) === 0) {
-          const netDue = computeManishJhaNetDue(allInvoices, delInvSet, manishCust.id);
-          if (netDue > 0) {
-            await db.customers.update(manishCust.id, {
-              currentBalance: netDue,
-              riskLevel: calculateRiskLevel(netDue, manishCust.creditLimit),
-              updatedAt: Date.now()
-            });
-            balanceRepaired = true;
-          }
+        const netDue = computeManishJhaNetDue(allInvoices, delInvSet, manishCust.id, allLedgers);
+        const currentBal = Number(manishCust.currentBalance) || 0;
+        const hasPendingLocalCredit = allLedgers.some(
+          (l) =>
+            l.type === 'CREDIT' &&
+            l.syncedToGoogle === false &&
+            (l.customerId === manishCust.id ||
+              normalizeCustomerName(resolveCustomerAlias(l.customerName, knownCustomerNames)) ===
+                normalizeCustomerName('मनीष झा'))
+        );
+        if (netDue > 0 && currentBal < netDue && !hasPendingLocalCredit) {
+          await db.customers.update(manishCust.id, {
+            currentBalance: netDue,
+            riskLevel: calculateRiskLevel(netDue, manishCust.creditLimit),
+            updatedAt: Date.now()
+          });
+          balanceRepaired = true;
         }
       }
     }
@@ -1967,6 +1975,9 @@ async function pullInternal(
     let updatedItemsCount = 0;
     let updatedVendorsCount = 0;
 
+    // Ensure latest demo-customer cleanup migration (including सुनील गुप्ता) ran before merging tombstones
+    await purgeSampleDemoDataIfPresent();
+
     // 0. Merge Cloud Tombstones & Record Dates (Settings + Categories markers) FIRST
     const [localDeletedInvSet, localDeletedVBSet, localDeletedCustSet, localDatesRec] = await Promise.all([
       getDeletedInvoiceNumbers(),
@@ -2062,52 +2073,75 @@ async function pullInternal(
         (c) => c && c.name && !deletedCustomerSet.has(normalizeCustomerName(c.name))
       );
 
-      // Heal Manish Jha (मनीष झा) balance in cloud if sheet is still 0 and unpaid bills exist
-      const cloudConfirmedRec = await db.settings.get('manish_jha_cloud_repaired_v2');
+      // Heal Manish Jha (मनीष झा) balance in cloud if overwritten below real net due (e.g. ₹0 or ₹90 from a single latest bill)
       const manishCloudRow = mergedCustomers.find(
         (c) => normalizeCustomerName(c.name) === normalizeCustomerName('मनीष झा')
       );
-      if (manishCloudRow) {
-        if ((Number(manishCloudRow.currentBalance) || 0) > 0) {
-          if (!cloudConfirmedRec) {
-            await db.settings.put({ key: 'manish_jha_cloud_repaired_v2', value: true });
-          }
-        } else if (!cloudConfirmedRec && Array.isArray(data.invoices)) {
-          const netDue = computeManishJhaNetDue(data.invoices, deletedInvoiceSet);
-          if (netDue > 0) {
-            manishCloudRow.currentBalance = netDue;
-            manishCloudRow.riskLevel = calculateRiskLevel(netDue, Number(manishCloudRow.creditLimit) || 2000);
-            needsManishCloudPush = true;
-          }
+      if (manishCloudRow && Array.isArray(data.invoices)) {
+        const localAllInvs = await db.invoices.toArray();
+        const localAllLeds = await db.ledger.toArray();
+        const cloudLeds = Array.isArray(data.ledgers) ? data.ledgers : [];
+        const netDue = computeManishJhaNetDue(
+          [...data.invoices, ...localAllInvs],
+          deletedInvoiceSet,
+          undefined,
+          [...cloudLeds, ...localAllLeds]
+        );
+        const cloudBal = Number(manishCloudRow.currentBalance) || 0;
+        const hasPendingLocalManishCredit = localAllLeds.some(
+          (l) =>
+            l.type === 'CREDIT' &&
+            l.syncedToGoogle === false &&
+            normalizeCustomerName(resolveCustomerAlias(l.customerName, new Set(['मनीष झा']))) ===
+              normalizeCustomerName('मनीष झा')
+        );
+        if (netDue > 0 && cloudBal < netDue && !hasPendingLocalManishCredit) {
+          manishCloudRow.currentBalance = netDue;
+          manishCloudRow.riskLevel = calculateRiskLevel(netDue, Number(manishCloudRow.creditLimit) || 2000);
+          needsManishCloudPush = true;
+          await db.settings.put({ key: 'manish_jha_cloud_repaired_v2', value: true });
         }
       }
-      const seenCustNames = new Set(mergedCustomers.map(c => normalizeCustomerName(c.name)));
-      const seenCustMobiles = new Set(
-        mergedCustomers.map(c => normalizeMobileDigits(c.mobile)).filter(m => /^[6-9]\d{9}$/.test(m))
-      );
+      const mergedCustByNorm = new Map<string, any>();
+      const seenCustMobiles = new Set<string>();
+      for (const mc of mergedCustomers) {
+        if (!mc?.name) continue;
+        mergedCustByNorm.set(normalizeCustomerName(mc.name), mc);
+        const m = normalizeMobileDigits(mc.mobile);
+        if (/^[6-9]\d{9}$/.test(m)) seenCustMobiles.add(m);
+      }
 
       // Only backfill brand-new (post-Nov-30) non-deleted customers if Customers tab hasn't caught up yet;
-      // never resurrect deleted or historical/sample customers!
+      // accumulate dueAmount across all their non-deleted invoices instead of taking only the first!
+      const knownMergedSet = new Set(mergedCustomers.map((c) => String(c.name).trim()).filter(Boolean));
+      const backfilledByNorm = new Map<string, any>();
       if (Array.isArray(data.invoices)) {
         for (const inv of data.invoices) {
           const invNum = inv.invoiceNumber ? normalizeInvoiceNumber(inv.invoiceNumber) : '';
           if (invNum && (deletedInvoiceSet.has(invNum) || invNum.startsWith('INV-') || (mergedCustomers.length > 0 && isHistoricalPastInvoice(invNum)))) continue;
           if (inv.customerName && !inv.customerName.includes('Walk-in') && !inv.customerName.includes('नकद')) {
-            const k = normalizeCustomerName(inv.customerName);
+            const canonical = resolveCustomerAlias(inv.customerName, knownMergedSet);
+            const k = normalizeCustomerName(canonical);
             const mob = normalizeMobileDigits(inv.customerMobile);
             if (deletedCustomerSet.has(k)) continue;
+            if (mergedCustByNorm.has(k)) continue;
             if (/^[6-9]\d{9}$/.test(mob) && seenCustMobiles.has(mob)) continue;
-            if (!seenCustNames.has(k)) {
-              seenCustNames.add(k);
+            const existingBackfill = backfilledByNorm.get(k);
+            if (existingBackfill) {
+              existingBackfill.currentBalance = Number((existingBackfill.currentBalance + (Number(inv.dueAmount) || 0)).toFixed(2));
+            } else {
               if (/^[6-9]\d{9}$/.test(mob)) seenCustMobiles.add(mob);
-              mergedCustomers.push({
-                name: inv.customerName.trim(),
+              const row = {
+                name: canonical,
                 mobile: inv.customerMobile || '0000000000',
                 currentBalance: Number(inv.dueAmount) || 0,
                 creditLimit: 2000,
                 riskLevel: 'safe',
                 address: 'दुकान ग्राहक'
-              });
+              };
+              backfilledByNorm.set(k, row);
+              mergedCustomers.push(row);
+              mergedCustByNorm.set(k, row);
             }
           }
         }
@@ -2119,18 +2153,20 @@ async function pullInternal(
           if (ledInvNum && (deletedInvoiceSet.has(ledInvNum) || ledInvNum.startsWith('INV-'))) continue;
           if (mergedCustomers.length > 0 && (!ledInvNum || isHistoricalPastInvoice(ledInvNum))) continue;
           if (led.customerName && !led.customerName.includes('Walk-in') && !led.customerName.includes('नकद')) {
-            const k = normalizeCustomerName(led.customerName);
+            const canonical = resolveCustomerAlias(led.customerName, knownMergedSet);
+            const k = normalizeCustomerName(canonical);
             if (deletedCustomerSet.has(k)) continue;
-            if (!seenCustNames.has(k)) {
-              seenCustNames.add(k);
-              mergedCustomers.push({
-                name: led.customerName.trim(),
+            if (!mergedCustByNorm.has(k)) {
+              const row = {
+                name: canonical,
                 mobile: '0000000000',
                 currentBalance: Number(led.runningBalance) || Number(led.amount) || 0,
                 creditLimit: 2000,
                 riskLevel: 'safe',
                 address: 'दुकान ग्राहक'
-              });
+              };
+              mergedCustomers.push(row);
+              mergedCustByNorm.set(k, row);
             }
           }
         }
@@ -2213,11 +2249,12 @@ async function pullInternal(
         }
 
         const rawDate = cloudInv.dateStr || cloudInv.createdAt;
-        const parsedCreatedAt = parseDateCell(rawDate);
+        const parsedCreatedAt = fixSwappedDecemberTimestamp(parseDateCell(rawDate), Boolean(cloudInv.dateStr));
         const isCloudFallbackDate = Boolean(data.timestamp && Math.abs(parsedCreatedAt - data.timestamp) < 60000);
         const exactHistTs = getExactHistoricalInvoiceTimestamp(invNum);
         const mappedInvTs = cloudDateMap.inv?.[normInvNum];
         const isPastInvoice = isHistoricalPastInvoice(invNum);
+        const existingFixedCreatedAt = exists?.createdAt ? fixSwappedDecemberTimestamp(exists.createdAt) : undefined;
         const safeCreatedAt = exactHistTs !== undefined
           ? exactHistTs
           : cloudInv.dateStr
@@ -2225,8 +2262,8 @@ async function pullInternal(
             : mappedInvTs !== undefined
               ? mappedInvTs
               : (isCloudFallbackDate && isPastInvoice)
-                ? (exists?.createdAt || new Date(2026, 10, 27, 21, 0, 0).getTime())
-                : (exists?.createdAt || parsedCreatedAt);
+                ? (existingFixedCreatedAt || new Date(2026, 10, 27, 21, 0, 0).getTime())
+                : (!isCloudFallbackDate ? parsedCreatedAt : (existingFixedCreatedAt || parsedCreatedAt));
 
         // Only auto-create brand-new non-deleted customers if Customers tab hasn't synced yet
         const cMob = cloudInv.customerMobile ? String(cloudInv.customerMobile).trim() : '';
@@ -2394,7 +2431,8 @@ async function pullInternal(
       for (let j = data.ledgers.length - 1; j >= 0; j--) {
         const l = data.ledgers[j];
         if (l && l.customerName) {
-          const lKey = `${l.customerName}_${l.type}_${l.amount}_${l.invoiceNumber || ''}_${l.description || ''}`;
+          const lTs = fixSwappedDecemberTimestamp(parseDateCell(l.dateStr || l.createdAt), Boolean(l.dateStr));
+          const lKey = getCustomerLedgerDedupKey({ ...l, createdAt: lTs }, knownCustomerNames, true);
           if (!seenLedKeys.has(lKey)) {
             seenLedKeys.add(lKey);
             cleanLedgers.push(l);
@@ -2423,7 +2461,7 @@ async function pullInternal(
         const exactHistLedTs = cleanInvNum ? getExactHistoricalInvoiceTimestamp(cleanInvNum) : undefined;
         const mappedLedInvTs = cleanInvNum ? cloudDateMap.inv?.[normCleanInv] : undefined;
         const rawLedDate = cloudLed.dateStr || cloudLed.createdAt;
-        const parsedRawLedTs = parseDateCell(rawLedDate);
+        const parsedRawLedTs = fixSwappedDecemberTimestamp(parseDateCell(rawLedDate), Boolean(cloudLed.dateStr));
         const parsedCreatedAt = exactHistLedTs !== undefined
           ? exactHistLedTs
           : mappedLedInvTs !== undefined
@@ -2465,12 +2503,17 @@ async function pullInternal(
           : (cloudLed.description ? parseItemsSummary(cloudLed.description, Number(cloudLed.amount) || 0) : undefined);
         const ledgerItemsSummary = matchedInv?.itemsSummary || (ledgerItems ? ledgerItems.map(it => `${it.nameHi || it.nameEn} (${it.quantity} ${it.unit})`).join(', ') : '');
 
-        const existing = allLocalLedgers.find((l) => 
-          (normalizeCustomerName(resolveCustomerAlias(l.customerName, knownCustomerNames)) === cName) && 
-          l.type === cloudLed.type &&
-          Number(l.amount) === Number(cloudLed.amount) &&
-          (cleanInvNum ? (l.invoiceNumber?.trim() === cleanInvNum) : true)
-        );
+        const existing = allLocalLedgers.find((l) => {
+          if (normalizeCustomerName(resolveCustomerAlias(l.customerName, knownCustomerNames)) !== cName) return false;
+          if (l.type !== cloudLed.type || Number(l.amount) !== Number(cloudLed.amount)) return false;
+          if (cleanInvNum) {
+            return normalizeInvoiceNumber(l.invoiceNumber) === normCleanInv;
+          }
+          // For CREDIT payments without an invoice number, also compare description & 2-min timestamp window
+          const sameDesc = String(l.description || '').trim() === String(cloudLed.description || '').trim();
+          const sameMinute = Math.abs((Number(l.createdAt) || 0) - parsedCreatedAt) < 120000;
+          return sameDesc && sameMinute;
+        });
 
         if (!existing) {
           const newEntry: LedgerEntry = {
@@ -2851,11 +2894,14 @@ async function pullInternal(
           action: 'SYNC_CUSTOMERS',
           sheetId: extractSheetId(sheetDocumentUrl),
           customers: await db.customers.toArray(),
+          categories: await getAllCategoriesForSync(),
           timestamp: Date.now()
         },
         25000
       ).catch(() => false);
     }
+
+    await db.settings.put({ key: 'initial_cloud_pull_ok', value: true });
 
     return {
       success: true,
@@ -2909,6 +2955,12 @@ export function syncTwoWay(
         updatedCustomers: 0,
         message: check.error || 'अमान्य Webhook URL'
       };
+    }
+
+    // Prevent stale/un-initialized device from overwriting cloud Customers tab before its first pull
+    const initialPullRec = await db.settings.get('initial_cloud_pull_ok');
+    if (!initialPullRec?.value) {
+      await pullInternal(webhookUrl, sheetDocumentUrl);
     }
 
     // Step 1: PUSH local unsynced records
@@ -3349,6 +3401,10 @@ export function syncCustomersToGoogleSheets(
     webhookUrl,
     sheetDocumentUrl,
     async () => {
+      const initialPullRec = await db.settings.get('initial_cloud_pull_ok');
+      if (!initialPullRec?.value && webhookUrl) {
+        await pullInternal(webhookUrl, sheetDocumentUrl);
+      }
       const [customers, categories, tombstones, settingsRec] = await Promise.all([
         db.customers.toArray(),
         getAllCategoriesForSync(),

@@ -9,7 +9,9 @@ import {
   INITIAL_CLEANUP_CUSTOMER_NAMES,
   normalizeCustomerName,
   mergeTombstoneLists,
-  resolveCustomerAlias
+  resolveCustomerAlias,
+  fixSwappedDecemberTimestamp,
+  getCustomerLedgerDedupKey
 } from '../utils/syncReconcile';
 
 export { isHistoricalPastInvoice };
@@ -62,16 +64,24 @@ export async function purgeSampleDemoDataIfPresent() {
       if (it.id) await db.items.delete(it.id);
     }
 
-    // One-time cleanup for legacy demo/deleted customers requested by shop owner
-    const migrated = await db.settings.get('cleanup_demo_customers_v1');
-    if (!migrated) {
+    // One-time cleanup for legacy demo/deleted customers requested by shop owner (v2 includes सुनील गुप्ता)
+    const migratedV2 = await db.settings.get('cleanup_demo_customers_v2');
+    if (!migratedV2) {
       const existingDelCust = await db.settings.get('deleted_customers');
       const mergedCusts = mergeTombstoneLists(
         existingDelCust?.value || [],
         INITIAL_CLEANUP_CUSTOMER_NAMES
       ).map(normalizeCustomerName).filter(Boolean);
       await db.settings.put({ key: 'deleted_customers', value: mergedCusts });
+      const demoSet = new Set(INITIAL_CLEANUP_CUSTOMER_NAMES.map(normalizeCustomerName));
+      const allCusts = await db.customers.toArray();
+      for (const c of allCusts) {
+        if (c.id && demoSet.has(normalizeCustomerName(c.name))) {
+          await db.customers.delete(c.id);
+        }
+      }
       await db.settings.put({ key: 'cleanup_demo_customers_v1', value: true });
+      await db.settings.put({ key: 'cleanup_demo_customers_v2', value: true });
     }
   } catch (e) {
     console.warn('Error purging demo data:', e);
@@ -89,16 +99,26 @@ export async function healCorruptedInvoiceDates() {
         if (inv.createdAt !== exactTs) {
           await db.invoices.update(inv.id, { createdAt: exactTs });
         }
+      } else if (inv.createdAt) {
+        const fixedTs = fixSwappedDecemberTimestamp(inv.createdAt);
+        if (fixedTs !== inv.createdAt) {
+          await db.invoices.update(inv.id, { createdAt: fixedTs });
+        }
       }
     }
 
-    // 2. Heal customer DEBIT ledger timestamps linked to those historical invoices
+    // 2. Heal customer ledger timestamps linked to historical or US-swapped Dec dates
     const allLedgers = await db.ledger.toArray();
     for (const led of allLedgers) {
-      if (!led.id || !led.invoiceNumber) continue;
-      const exactTs = getExactHistoricalInvoiceTimestamp(led.invoiceNumber);
+      if (!led.id) continue;
+      const exactTs = led.invoiceNumber ? getExactHistoricalInvoiceTimestamp(led.invoiceNumber) : undefined;
       if (exactTs !== undefined && led.createdAt !== exactTs) {
         await db.ledger.update(led.id, { createdAt: exactTs });
+      } else if (led.createdAt) {
+        const fixedTs = fixSwappedDecemberTimestamp(led.createdAt);
+        if (fixedTs !== led.createdAt) {
+          await db.ledger.update(led.id, { createdAt: fixedTs });
+        }
       }
     }
 
@@ -192,14 +212,7 @@ export async function cleanupLocalDuplicates() {
         if (led.id) await db.ledger.delete(led.id);
         continue;
       }
-      let k = '';
-      if (effectiveInv && led.type === 'DEBIT') {
-        k = `inv_${effectiveInv}`;
-      } else if (led.billId && led.type === 'DEBIT') {
-        k = `bill_${led.billId}`;
-      } else {
-        k = `${cust}_${led.type}_${led.amount}_${(led.description || '').trim()}`;
-      }
+      const k = getCustomerLedgerDedupKey(led, knownCustomerNames, true);
       const arr = ledMap.get(k) || [];
       arr.push(led);
       ledMap.set(k, arr);

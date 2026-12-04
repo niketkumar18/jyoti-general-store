@@ -656,3 +656,65 @@ test('reconcileCustomers never deletes un-synced local customers even after 60s 
   );
   assert.equal(getNextInvoiceNumber([], []), 'MJ/SL/671');
 });
+
+test('demo customer cleanup, Manish net balance recovery, swapped Dec dates, and CREDIT dedup keys', async () => {
+  const {
+    INITIAL_CLEANUP_CUSTOMER_NAMES,
+    computeManishJhaNetDue,
+    fixSwappedDecemberTimestamp,
+    getCustomerLedgerDedupKey
+  } = await import('../src/utils/syncReconcile.ts');
+  assert.ok(INITIAL_CLEANUP_CUSTOMER_NAMES.includes('सुनील गुप्ता (दुकान वाले)'));
+
+  // computeManishJhaNetDue heals even when sheet fell back to ₹90 and accounts for post-repair CREDIT payments
+  const manishAfter738 = [
+    { invoiceNumber: 'MJ/SL/673', customerName: 'MANISH JHA', dueAmount: 80 },
+    { invoiceNumber: 'MJ/SL/674', customerName: 'manish jha', dueAmount: 80 },
+    { invoiceNumber: 'MJ/SL/709', customerName: 'मनीष झा', dueAmount: 538 },
+    { invoiceNumber: 'MJ/SL/710', customerName: 'मनीष झा', dueAmount: 185 },
+    { invoiceNumber: 'MJ/SL/711', customerName: 'मनीष झा', dueAmount: 2385 },
+    { invoiceNumber: 'MJ/SL/712', customerName: 'मनीष झा', dueAmount: 15 },
+    { invoiceNumber: 'MJ/SL/713', customerName: 'मनीष झा', dueAmount: 185 },
+    { invoiceNumber: 'MJ/SL/718', customerName: 'मनीष झा', dueAmount: 280 },
+    { invoiceNumber: 'MJ/SL/724', customerName: 'मनीष झा', dueAmount: 80 },
+    { invoiceNumber: 'MJ/SL/726', customerName: 'मनीष झा', dueAmount: 225 },
+    { invoiceNumber: 'MJ/SL/738', customerName: 'मनीष झा', dueAmount: 90 }
+  ];
+  const deletedWith673 = new Set(['MJ/SL/708', 'DEN-1005', 'DEN-1006', 'MJ/SL/732', 'MJ/SL/673']);
+  assert.equal(computeManishJhaNetDue(manishAfter738, deletedWith673, 5), 4063);
+  assert.equal(
+    computeManishJhaNetDue(manishAfter738, deletedWith673, 5, [
+      // Legacy exact-zero credit rows are skipped
+      { customerName: 'मनीष झा', type: 'CREDIT', amount: 80, runningBalance: 0, syncedToGoogle: true },
+      // Real new payment reduces balance
+      { customerName: 'मनीष झा', type: 'CREDIT', amount: 500, runningBalance: 3563, syncedToGoogle: true }
+    ]),
+    3563
+  );
+
+  // fixSwappedDecemberTimestamp restores Feb 12, 2026 (from "02/12/2026") to Dec 2, 2026
+  const swappedFeb12 = new Date(2026, 1, 12, 10, 30, 0).getTime();
+  const fixedDec2 = new Date(fixSwappedDecemberTimestamp(swappedFeb12));
+  assert.equal(fixedDec2.getFullYear(), 2026);
+  assert.equal(fixedDec2.getMonth(), 11);
+  assert.equal(fixedDec2.getDate(), 2);
+
+  // getCustomerLedgerDedupKey keeps two separate CREDIT payments of the same amount on different minutes
+  const k1 = getCustomerLedgerDedupKey({
+    customerName: 'मनीष झा',
+    type: 'CREDIT',
+    amount: 500,
+    paymentMode: 'CASH',
+    description: 'नकद भुगतान जमा किया',
+    createdAt: 1796360000000
+  });
+  const k2 = getCustomerLedgerDedupKey({
+    customerName: 'मनीष झा',
+    type: 'CREDIT',
+    amount: 500,
+    paymentMode: 'CASH',
+    description: 'नकद भुगतान जमा किया',
+    createdAt: 1796360120000
+  });
+  assert.notEqual(k1, k2);
+});
