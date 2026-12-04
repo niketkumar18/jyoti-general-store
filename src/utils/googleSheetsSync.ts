@@ -20,7 +20,8 @@ import {
   resolveCustomerAlias,
   computeManishJhaNetDue,
   fixSwappedDecemberTimestamp,
-  getCustomerLedgerDedupKey
+  getCustomerLedgerDedupKey,
+  reconcileDebitLedgerWithInvoice
 } from './syncReconcile';
 
 export const KNOWN_CATEGORY_LABELS: Record<string, { nameHi: string; nameEn: string }> = {
@@ -1818,6 +1819,14 @@ export async function repairCustomerLinks(options?: {
       const invNum = led.invoiceNumber?.trim();
       if (invNum && invByNumber.has(invNum)) {
         const matchedInv = invByNumber.get(invNum)!;
+        const rec = reconcileDebitLedgerWithInvoice(led, matchedInv);
+        if (!rec.keep) {
+          await db.ledger.delete(led.id);
+          continue;
+        }
+        if (led.amount !== rec.amount) {
+          updates.amount = rec.amount;
+        }
         if (!led.billId && matchedInv.id) {
           updates.billId = matchedInv.id;
         }
@@ -2458,6 +2467,21 @@ async function pullInternal(
         const matchedInv = cleanInvNum
           ? allLocalInvoices.find(i => (i.invoiceNumber && normalizeInvoiceNumber(i.invoiceNumber) === normCleanInv))
           : undefined;
+        const debitRec = reconcileDebitLedgerWithInvoice(cloudLed, matchedInv);
+        if (!debitRec.keep) {
+          for (const stale of allLocalLedgers) {
+            if (
+              stale.id &&
+              stale.type === 'DEBIT' &&
+              stale.invoiceNumber &&
+              normalizeInvoiceNumber(stale.invoiceNumber) === normCleanInv
+            ) {
+              await db.ledger.delete(stale.id);
+            }
+          }
+          continue;
+        }
+        const effectiveLedAmount = debitRec.amount;
         const exactHistLedTs = cleanInvNum ? getExactHistoricalInvoiceTimestamp(cleanInvNum) : undefined;
         const mappedLedInvTs = cleanInvNum ? cloudDateMap.inv?.[normCleanInv] : undefined;
         const rawLedDate = cloudLed.dateStr || cloudLed.createdAt;
@@ -2500,15 +2524,16 @@ async function pullInternal(
         const billId = matchedInv?.id;
         const ledgerItems = matchedInv?.items && matchedInv.items.length > 0 
           ? matchedInv.items 
-          : (cloudLed.description ? parseItemsSummary(cloudLed.description, Number(cloudLed.amount) || 0) : undefined);
+          : (cloudLed.description ? parseItemsSummary(cloudLed.description, effectiveLedAmount) : undefined);
         const ledgerItemsSummary = matchedInv?.itemsSummary || (ledgerItems ? ledgerItems.map(it => `${it.nameHi || it.nameEn} (${it.quantity} ${it.unit})`).join(', ') : '');
 
         const existing = allLocalLedgers.find((l) => {
           if (normalizeCustomerName(resolveCustomerAlias(l.customerName, knownCustomerNames)) !== cName) return false;
-          if (l.type !== cloudLed.type || Number(l.amount) !== Number(cloudLed.amount)) return false;
+          if (l.type !== cloudLed.type) return false;
           if (cleanInvNum) {
             return normalizeInvoiceNumber(l.invoiceNumber) === normCleanInv;
           }
+          if (Number(l.amount) !== effectiveLedAmount) return false;
           // For CREDIT payments without an invoice number, also compare description & 2-min timestamp window
           const sameDesc = String(l.description || '').trim() === String(cloudLed.description || '').trim();
           const sameMinute = Math.abs((Number(l.createdAt) || 0) - parsedCreatedAt) < 120000;
@@ -2520,7 +2545,7 @@ async function pullInternal(
             customerId: resolvedCustomerId,
             customerName: canonicalCustName || cloudLed.customerName,
             type: cloudLed.type,
-            amount: Number(cloudLed.amount) || 0,
+            amount: effectiveLedAmount,
             paymentMode: cloudLed.paymentMode,
             invoiceNumber: cleanInvNum || undefined,
             billId: billId,
@@ -2536,6 +2561,10 @@ async function pullInternal(
           newLedgersCount++;
         } else if (existing && existing.id) {
           const updates: any = {};
+          if (Number(existing.amount) !== effectiveLedAmount) {
+            updates.amount = effectiveLedAmount;
+            existing.amount = effectiveLedAmount;
+          }
           if ((!existing.customerId || existing.customerId === 0) && resolvedCustomerId > 0) {
             updates.customerId = resolvedCustomerId;
           }

@@ -21,7 +21,7 @@ import { db } from '../../db';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { CreditBadge } from '../common/CreditBadge';
 import { openWhatsAppReminder } from '../../utils/whatsapp';
-import { matchesCustomerLedgerEntry, normalizeCustomerName, normalizeMobileDigits, resolveCustomerAlias, getCustomerLedgerDedupKey } from '../../utils/syncReconcile';
+import { matchesCustomerLedgerEntry, normalizeCustomerName, normalizeMobileDigits, resolveCustomerAlias, getCustomerLedgerDedupKey, normalizeInvoiceNumber, reconcileDebitLedgerWithInvoice } from '../../utils/syncReconcile';
 import { ReceivePaymentModal } from './ReceivePaymentModal';
 import { InvoiceViewModal } from '../bill/InvoiceViewModal';
 import { CustomerBillEditModal } from '../bill/CustomerBillEditModal';
@@ -122,25 +122,32 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
       if (inv.invoiceNumber) {
         map.set(inv.invoiceNumber, inv);
         map.set(inv.invoiceNumber.trim(), inv);
+        map.set(normalizeInvoiceNumber(inv.invoiceNumber), inv);
       }
     });
     return map;
   }, [customerInvoices]);
 
   // Deduplicate ledger entries (by billId, invoiceNumber, or minute-bucketed CREDIT payment key)
-  // Ensures customer view khata NEVER collapses distinct CREDIT payments of the same amount!
+  // Also hides stale DEBIT entries for fully paid invoices (dueAmount <= 0) and aligns edited dues!
   const uniqueLedgerEntries = useMemo(() => {
     const seen = new Set<string>();
     const result: LedgerEntry[] = [];
     for (const entry of ledgerEntries) {
       const key = getCustomerLedgerDedupKey(entry);
-      if (!seen.has(key)) {
-        seen.add(key);
-        result.push(entry);
-      }
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const normInv = entry.invoiceNumber ? normalizeInvoiceNumber(entry.invoiceNumber) : '';
+      const matchedInv = (entry.billId ? invoiceMap.get(entry.billId) : undefined) ||
+        (normInv ? invoiceMap.get(normInv) : undefined);
+      const rec = reconcileDebitLedgerWithInvoice(entry, matchedInv);
+      if (!rec.keep) continue;
+
+      result.push(rec.amount !== entry.amount ? { ...entry, amount: rec.amount } : entry);
     }
     return result;
-  }, [ledgerEntries]);
+  }, [ledgerEntries, invoiceMap]);
 
   // Deduplicate customer invoices by invoiceNumber
   const uniqueInvoices = useMemo(() => {

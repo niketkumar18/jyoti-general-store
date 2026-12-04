@@ -615,3 +615,19 @@ export function getNextInvoiceNumber(
   }
   return `MJ/SL/${maxSeq + 1}`;
 }
+
+/**
+ * Reconciles a DEBIT ledger entry with its linked invoice's dueAmount.
+ * Drops stale DEBIT rows for fully paid bills (dueAmount <= 0) and aligns
+ * mismatched amounts (e.g., edited bills) with invoice.dueAmount.
+ */
+export function reconcileDebitLedgerWithInvoice(
+  entry: { type?: string; amount?: number },
+  matchedInvoice?: { dueAmount?: number } | null
+): { keep: boolean; amount: number } {
+  const amt = Number(entry.amount) || 0;
+  if (entry.type !== 'DEBIT' || !matchedInvoice) return { keep: true, amount: amt };
+  const invDue = Number(matchedInvoice.dueAmount) || 0;
+  if (invDue <= 0) return { keep: false, amount: 0 };
+  return { keep: true, amount: invDue };
+}

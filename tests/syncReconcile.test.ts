@@ -717,4 +717,19 @@ test('demo customer cleanup, Manish net balance recovery, swapped Dec dates, and
     createdAt: 1796360120000
   });
   assert.notEqual(k1, k2);
+
+  // reconcileDebitLedgerWithInvoice drops stale DEBIT rows on paid bills (dueAmount=0) and aligns edited dues
+  const { reconcileDebitLedgerWithInvoice } = await import('../src/utils/syncReconcile.ts');
+  assert.deepEqual(
+    reconcileDebitLedgerWithInvoice({ type: 'DEBIT', amount: 65 }, { dueAmount: 0 }),
+    { keep: false, amount: 0 }
+  );
+  assert.deepEqual(
+    reconcileDebitLedgerWithInvoice({ type: 'DEBIT', amount: 170 }, { dueAmount: 185 }),
+    { keep: true, amount: 185 }
+  );
+  assert.deepEqual(
+    reconcileDebitLedgerWithInvoice({ type: 'CREDIT', amount: 150 }, { dueAmount: 0 }),
+    { keep: true, amount: 150 }
+  );
 });

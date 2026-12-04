@@ -45,6 +45,7 @@ export async function deleteCustomerInvoice(
         const newBalance = Math.max(0, Number((customer.currentBalance - invoice.dueAmount).toFixed(2)));
         await db.customers.update(invoice.customerId, {
           currentBalance: newBalance,
+          syncedToGoogle: false,
           updatedAt: Date.now()
         });
       }
@@ -143,10 +144,11 @@ export async function updateCustomerInvoice(
         const cust = await db.customers.get(oldCustId);
         if (cust) {
           const newBal = Math.max(0, Number((cust.currentBalance + dueDiff).toFixed(2)));
-          await db.customers.update(oldCustId, {
-            currentBalance: newBal,
-            updatedAt: Date.now()
-          });
+        await db.customers.update(oldCustId, {
+          currentBalance: newBal,
+          syncedToGoogle: false,
+          updatedAt: Date.now()
+        });
         }
       }
 
@@ -155,7 +157,13 @@ export async function updateCustomerInvoice(
           .map((it) => `${it.nameHi || it.nameEn} (${it.quantity} ${it.unit})`)
           .join(', ');
 
-        const existingLedger = await db.ledger.where('billId').equals(invoiceId).first();
+        const normInv = normalizeInvoiceNumber(updatedData.invoiceNumber || oldInvoice.invoiceNumber);
+        const matchingLedgers = (await db.ledger.toArray()).filter(
+          (l) =>
+            l.type === 'DEBIT' &&
+            (l.billId === invoiceId || (normInv && l.invoiceNumber && normalizeInvoiceNumber(l.invoiceNumber) === normInv))
+        );
+        const existingLedger = matchingLedgers[0];
         if (existingLedger && existingLedger.id) {
           if (newDue > 0) {
             await db.ledger.update(existingLedger.id, {
@@ -163,10 +171,16 @@ export async function updateCustomerInvoice(
               itemsSummary,
               items: updatedData.items,
               description: `बिल #${updatedData.invoiceNumber}: ${itemsSummary}`,
+              syncedToGoogle: false,
               updatedAt: Date.now()
             });
+            for (let i = 1; i < matchingLedgers.length; i++) {
+              if (matchingLedgers[i].id) await db.ledger.delete(matchingLedgers[i].id!);
+            }
           } else {
-            await db.ledger.delete(existingLedger.id);
+            for (const ml of matchingLedgers) {
+              if (ml.id) await db.ledger.delete(ml.id);
+            }
           }
         } else if (newDue > 0) {
           const cust = await db.customers.get(oldCustId);
