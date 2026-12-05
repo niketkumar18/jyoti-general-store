@@ -309,6 +309,37 @@ export function computeManishJhaNetDue(
   return Math.max(0, Number((unpaidBillsDue - (hasBill673 ? 80 : 0) - realCredits).toFixed(2)));
 }
 
+export const LEGACY_NOV_18_CREDIT_TS = Date.parse('2026-11-18T13:02:31+05:30');
+export const LEGACY_NOV_26_CREDIT_TS = Date.parse('2026-11-26T14:16:21+05:30');
+
+/**
+ * Returns a fixed Nov 2026 timestamp for the 3 historical Manish Jha settlement
+ * CREDIT rows (₹560, ₹80, ₹125) whose sheet date cells fall back to Date.now()
+ * in Apps Script, preventing them from showing up as "today" or duplicating on sync.
+ */
+export function getLegacyManishCreditTimestamp(entry: {
+  customerName?: string;
+  type?: string;
+  amount?: number;
+  invoiceNumber?: string;
+  runningBalance?: number;
+  description?: string;
+  syncedToGoogle?: boolean;
+}): number | undefined {
+  if (entry.type !== 'CREDIT' || entry.invoiceNumber || entry.syncedToGoogle === false) {
+    return undefined;
+  }
+  const cNorm = normalizeCustomerName(resolveCustomerAlias(entry.customerName, new Set(['मनीष झा'])));
+  if (cNorm !== normalizeCustomerName('मनीष झा')) return undefined;
+  const amt = Number(entry.amount) || 0;
+  if (Number(entry.runningBalance) !== 0) return undefined;
+  const desc = String(entry.description || '').trim();
+  if (desc && desc !== 'नकद भुगतान जमा किया') return undefined;
+  if (amt === 560 || amt === 80) return LEGACY_NOV_18_CREDIT_TS;
+  if (amt === 125) return LEGACY_NOV_26_CREDIT_TS;
+  return undefined;
+}
+
 /**
  * Fixes Dec 1–11, 2026 timestamps that Google Sheets US-locale parsed as MM/DD/YYYY
  * (e.g. "02/12/2026" parsed as Feb 12, 2026) back to Dec 2, 2026.

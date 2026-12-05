@@ -21,7 +21,8 @@ import {
   computeManishJhaNetDue,
   fixSwappedDecemberTimestamp,
   getCustomerLedgerDedupKey,
-  reconcileDebitLedgerWithInvoice
+  reconcileDebitLedgerWithInvoice,
+  getLegacyManishCreditTimestamp
 } from './syncReconcile';
 
 export const KNOWN_CATEGORY_LABELS: Record<string, { nameHi: string; nameEn: string }> = {
@@ -2436,11 +2437,16 @@ async function pullInternal(
 
       const cleanLedgers: any[] = [];
       const seenLedKeys = new Set<string>();
+      const claimedLedgerIds = new Set<number>();
 
       for (let j = data.ledgers.length - 1; j >= 0; j--) {
         const l = data.ledgers[j];
         if (l && l.customerName) {
-          const lTs = fixSwappedDecemberTimestamp(parseDateCell(l.dateStr || l.createdAt), Boolean(l.dateStr));
+          const rawTs = parseDateCell(l.dateStr || l.createdAt);
+          const isFallback = Boolean(!l.dateStr && data.timestamp && Math.abs(rawTs - data.timestamp) < 120000);
+          const lTs = isFallback
+            ? (getLegacyManishCreditTimestamp({ ...l, syncedToGoogle: true }) || 0)
+            : fixSwappedDecemberTimestamp(rawTs, Boolean(l.dateStr));
           const lKey = getCustomerLedgerDedupKey({ ...l, createdAt: lTs }, knownCustomerNames, true);
           if (!seenLedKeys.has(lKey)) {
             seenLedKeys.add(lKey);
@@ -2485,12 +2491,25 @@ async function pullInternal(
         const exactHistLedTs = cleanInvNum ? getExactHistoricalInvoiceTimestamp(cleanInvNum) : undefined;
         const mappedLedInvTs = cleanInvNum ? cloudDateMap.inv?.[normCleanInv] : undefined;
         const rawLedDate = cloudLed.dateStr || cloudLed.createdAt;
-        const parsedRawLedTs = fixSwappedDecemberTimestamp(parseDateCell(rawLedDate), Boolean(cloudLed.dateStr));
+        const rawParsedLedTs = parseDateCell(rawLedDate);
+        const isLedFallbackDate = Boolean(
+          !cloudLed.dateStr &&
+          data.timestamp &&
+          Math.abs(rawParsedLedTs - data.timestamp) < 120000
+        );
+        const legacyCreditTs = getLegacyManishCreditTimestamp({
+          ...cloudLed,
+          customerName: canonicalCustName || cloudLed.customerName,
+          syncedToGoogle: true
+        });
+        const parsedRawLedTs = fixSwappedDecemberTimestamp(rawParsedLedTs, Boolean(cloudLed.dateStr));
         const parsedCreatedAt = exactHistLedTs !== undefined
           ? exactHistLedTs
-          : mappedLedInvTs !== undefined
-            ? mappedLedInvTs
-            : (matchedInv?.createdAt || parsedRawLedTs);
+          : legacyCreditTs !== undefined
+            ? legacyCreditTs
+            : mappedLedInvTs !== undefined
+              ? mappedLedInvTs
+              : (matchedInv?.createdAt || parsedRawLedTs);
 
         // Only auto-create brand-new non-deleted customers if Customers tab has not synced yet
         if (
@@ -2522,23 +2541,40 @@ async function pullInternal(
         const resolvedCustomerId = matchedCust?.id || 0;
 
         const billId = matchedInv?.id;
-        const ledgerItems = matchedInv?.items && matchedInv.items.length > 0 
-          ? matchedInv.items 
-          : (cloudLed.description ? parseItemsSummary(cloudLed.description, effectiveLedAmount) : undefined);
-        const ledgerItemsSummary = matchedInv?.itemsSummary || (ledgerItems ? ledgerItems.map(it => `${it.nameHi || it.nameEn} (${it.quantity} ${it.unit})`).join(', ') : '');
+        // Never treat CREDIT payment descriptions as purchased items
+        const ledgerItems = cloudLed.type === 'DEBIT'
+          ? (matchedInv?.items && matchedInv.items.length > 0
+              ? matchedInv.items
+              : (cloudLed.description ? parseItemsSummary(cloudLed.description, effectiveLedAmount) : undefined))
+          : undefined;
+        const ledgerItemsSummary = cloudLed.type === 'DEBIT'
+          ? (matchedInv?.itemsSummary || (ledgerItems ? ledgerItems.map(it => `${it.nameHi || it.nameEn} (${it.quantity} ${it.unit})`).join(', ') : ''))
+          : '';
 
-        const existing = allLocalLedgers.find((l) => {
+        const matchUnclaimedBase = (l: LedgerEntry) => {
+          if (l.id && claimedLedgerIds.has(l.id)) return false;
           if (normalizeCustomerName(resolveCustomerAlias(l.customerName, knownCustomerNames)) !== cName) return false;
           if (l.type !== cloudLed.type) return false;
           if (cleanInvNum) {
             return normalizeInvoiceNumber(l.invoiceNumber) === normCleanInv;
           }
           if (Number(l.amount) !== effectiveLedAmount) return false;
-          // For CREDIT payments without an invoice number, also compare description & 2-min timestamp window
-          const sameDesc = String(l.description || '').trim() === String(cloudLed.description || '').trim();
-          const sameMinute = Math.abs((Number(l.createdAt) || 0) - parsedCreatedAt) < 120000;
-          return sameDesc && sameMinute;
-        });
+          return String(l.description || '').trim() === String(cloudLed.description || '').trim();
+        };
+
+        // Prefer exact timestamp match when cloud date is reliable; fall back to any unclaimed identical fallback row
+        // so Apps Script Date.now() fallback never inserts a new duplicate copy every 2 minutes!
+        const existing =
+          allLocalLedgers.find((l) => {
+            if (!matchUnclaimedBase(l)) return false;
+            if (cleanInvNum || isLedFallbackDate || legacyCreditTs !== undefined) return true;
+            return Math.abs((Number(l.createdAt) || 0) - parsedCreatedAt) < 120000;
+          }) ||
+          (
+            !cleanInvNum
+              ? allLocalLedgers.find((l) => matchUnclaimedBase(l) && l.syncedToGoogle)
+              : undefined
+          );
 
         if (!existing) {
           const newEntry: LedgerEntry = {
@@ -2557,13 +2593,25 @@ async function pullInternal(
             createdAt: parsedCreatedAt
           };
           const newId = await db.ledger.add(newEntry);
+          claimedLedgerIds.add(newId as number);
           allLocalLedgers.push({ ...newEntry, id: newId });
           newLedgersCount++;
         } else if (existing && existing.id) {
+          claimedLedgerIds.add(existing.id);
           const updates: any = {};
           if (Number(existing.amount) !== effectiveLedAmount) {
             updates.amount = effectiveLedAmount;
             existing.amount = effectiveLedAmount;
+          }
+          if (legacyCreditTs !== undefined && existing.createdAt !== legacyCreditTs) {
+            updates.createdAt = legacyCreditTs;
+            existing.createdAt = legacyCreditTs;
+          } else if (!isLedFallbackDate && exactHistLedTs === undefined && mappedLedInvTs === undefined && existing.createdAt !== parsedCreatedAt && !matchedInv) {
+            updates.createdAt = parsedCreatedAt;
+            existing.createdAt = parsedCreatedAt;
+          } else if ((exactHistLedTs !== undefined || mappedLedInvTs !== undefined || matchedInv?.createdAt) && existing.createdAt !== parsedCreatedAt) {
+            updates.createdAt = parsedCreatedAt;
+            existing.createdAt = parsedCreatedAt;
           }
           if ((!existing.customerId || existing.customerId === 0) && resolvedCustomerId > 0) {
             updates.customerId = resolvedCustomerId;
@@ -2571,15 +2619,29 @@ async function pullInternal(
           if (!existing.billId && billId) {
             updates.billId = billId;
           }
-          if ((!existing.items || existing.items.length === 0) && ledgerItems && ledgerItems.length > 0) {
-            updates.items = ledgerItems;
-          }
-          if (!existing.itemsSummary && ledgerItemsSummary) {
-            updates.itemsSummary = ledgerItemsSummary;
+          if (cloudLed.type === 'CREDIT') {
+            if ((existing.items && existing.items.length > 0) || existing.itemsSummary) {
+              updates.items = undefined;
+              updates.itemsSummary = undefined;
+            }
+          } else {
+            if ((!existing.items || existing.items.length === 0) && ledgerItems && ledgerItems.length > 0) {
+              updates.items = ledgerItems;
+            }
+            if (!existing.itemsSummary && ledgerItemsSummary) {
+              updates.itemsSummary = ledgerItemsSummary;
+            }
           }
           if (Object.keys(updates).length > 0) {
             await db.ledger.update(existing.id, updates);
           }
+        }
+      }
+
+      // Prune any excess local syncedToGoogle duplicates not backed by a distinct row in Google Sheets
+      for (const localLed of allLocalLedgers) {
+        if (localLed.id && localLed.syncedToGoogle && !claimedLedgerIds.has(localLed.id)) {
+          await db.ledger.delete(localLed.id);
         }
       }
     }

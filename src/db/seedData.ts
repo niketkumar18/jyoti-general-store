@@ -11,7 +11,8 @@ import {
   mergeTombstoneLists,
   resolveCustomerAlias,
   fixSwappedDecemberTimestamp,
-  getCustomerLedgerDedupKey
+  getCustomerLedgerDedupKey,
+  getLegacyManishCreditTimestamp
 } from '../utils/syncReconcile';
 
 export { isHistoricalPastInvoice };
@@ -111,14 +112,26 @@ export async function healCorruptedInvoiceDates() {
     const allLedgers = await db.ledger.toArray();
     for (const led of allLedgers) {
       if (!led.id) continue;
+      const updates: Record<string, any> = {};
       const exactTs = led.invoiceNumber ? getExactHistoricalInvoiceTimestamp(led.invoiceNumber) : undefined;
+      const legacyCreditTs = getLegacyManishCreditTimestamp(led);
       if (exactTs !== undefined && led.createdAt !== exactTs) {
-        await db.ledger.update(led.id, { createdAt: exactTs });
+        updates.createdAt = exactTs;
+      } else if (legacyCreditTs !== undefined && led.createdAt !== legacyCreditTs) {
+        updates.createdAt = legacyCreditTs;
       } else if (led.createdAt) {
         const fixedTs = fixSwappedDecemberTimestamp(led.createdAt);
         if (fixedTs !== led.createdAt) {
-          await db.ledger.update(led.id, { createdAt: fixedTs });
+          updates.createdAt = fixedTs;
         }
+      }
+      // CREDIT payment rows never represent purchased items
+      if (led.type === 'CREDIT' && ((led.items && led.items.length > 0) || led.itemsSummary)) {
+        updates.items = undefined;
+        updates.itemsSummary = undefined;
+      }
+      if (Object.keys(updates).length > 0) {
+        await db.ledger.update(led.id, updates);
       }
     }
 

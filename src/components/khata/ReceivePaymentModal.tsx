@@ -130,6 +130,7 @@ export const ReceivePaymentModal: React.FC<ReceivePaymentModalProps> = ({
       await db.customers.update(selectedCustomer.id, {
         currentBalance: updatedBalance,
         riskLevel: updatedRisk,
+        syncedToGoogle: false,
         updatedAt: Date.now()
       });
 

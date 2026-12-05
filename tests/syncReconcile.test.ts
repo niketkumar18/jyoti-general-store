@@ -732,4 +732,42 @@ test('demo customer cleanup, Manish net balance recovery, swapped Dec dates, and
     reconcileDebitLedgerWithInvoice({ type: 'CREDIT', amount: 150 }, { dueAmount: 0 }),
     { keep: true, amount: 150 }
   );
+
+  // getLegacyManishCreditTimestamp pins legacy 560/80/125 credits to Nov 2026 so they never show as today
+  const { getLegacyManishCreditTimestamp, LEGACY_NOV_18_CREDIT_TS, LEGACY_NOV_26_CREDIT_TS } = await import(
+    '../src/utils/syncReconcile.ts'
+  );
+  assert.equal(
+    getLegacyManishCreditTimestamp({
+      customerName: 'मनीष झा',
+      type: 'CREDIT',
+      amount: 560,
+      runningBalance: 0,
+      description: 'नकद भुगतान जमा किया',
+      syncedToGoogle: true
+    }),
+    LEGACY_NOV_18_CREDIT_TS
+  );
+  assert.equal(
+    getLegacyManishCreditTimestamp({
+      customerName: 'MANISH JHA',
+      type: 'CREDIT',
+      amount: 125,
+      runningBalance: 0,
+      description: 'नकद भुगतान जमा किया',
+      syncedToGoogle: true
+    }),
+    LEGACY_NOV_26_CREDIT_TS
+  );
+  assert.equal(
+    getLegacyManishCreditTimestamp({
+      customerName: 'मनीष झा',
+      type: 'CREDIT',
+      amount: 500,
+      runningBalance: 3618,
+      description: 'नकद भुगतान जमा किया',
+      syncedToGoogle: true
+    }),
+    undefined
+  );
 });

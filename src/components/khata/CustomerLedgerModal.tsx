@@ -367,21 +367,23 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
                     uniqueLedgerEntries.map((entry) => {
                       const isDebit = entry.type === 'DEBIT';
                       
-                      // Look up items from entry or matched invoice
+                      // Look up items ONLY for DEBIT (bill) entries; CREDIT rows are payments received
                       let itemsToDisplay: InvoiceItem[] = [];
-                      if (entry.items && entry.items.length > 0) {
-                        itemsToDisplay = entry.items;
-                      } else {
-                        const cleanNum = entry.invoiceNumber ? entry.invoiceNumber.trim() : '';
-                        const matchedInv = (entry.billId && invoiceMap.get(entry.billId)) ||
-                          (cleanNum && (invoiceMap.get(cleanNum) || invoiceMap.get(entry.invoiceNumber)));
-                        if (matchedInv && matchedInv.items && matchedInv.items.length > 0) {
-                          itemsToDisplay = matchedInv.items;
-                        } else if (entry.itemsSummary) {
-                          itemsToDisplay = parseItemsSummary(entry.itemsSummary, entry.amount);
-                        } else if (entry.description && entry.description.includes(':')) {
-                          const descPart = entry.description.split(':').slice(1).join(':').trim();
-                          if (descPart) itemsToDisplay = parseItemsSummary(descPart, entry.amount);
+                      if (isDebit) {
+                        if (entry.items && entry.items.length > 0) {
+                          itemsToDisplay = entry.items;
+                        } else {
+                          const cleanNum = entry.invoiceNumber ? entry.invoiceNumber.trim() : '';
+                          const matchedInv = (entry.billId && invoiceMap.get(entry.billId)) ||
+                            (cleanNum && (invoiceMap.get(cleanNum) || invoiceMap.get(entry.invoiceNumber)));
+                          if (matchedInv && matchedInv.items && matchedInv.items.length > 0) {
+                            itemsToDisplay = matchedInv.items;
+                          } else if (entry.itemsSummary) {
+                            itemsToDisplay = parseItemsSummary(entry.itemsSummary, entry.amount);
+                          } else if (entry.description && entry.description.includes(':')) {
+                            const descPart = entry.description.split(':').slice(1).join(':').trim();
+                            if (descPart) itemsToDisplay = parseItemsSummary(descPart, entry.amount);
+                          }
                         }
                       }
 
@@ -420,8 +422,8 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
                               )}
                             </div>
 
-                            {/* Itemized purchased products display */}
-                            {itemsToDisplay.length > 0 ? (
+                            {/* Itemized purchased products display (DEBIT bills only) */}
+                            {isDebit && itemsToDisplay.length > 0 ? (
                               <div className="mt-2 space-y-1.5">
                                 <div className="text-[11px] font-bold text-amber-900 flex items-center gap-1">
                                   <ShoppingBag className="w-3.5 h-3.5 text-amber-600" />
@@ -446,7 +448,7 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({
                                   ))}
                                 </div>
                               </div>
-                            ) : entry.itemsSummary ? (
+                            ) : isDebit && entry.itemsSummary ? (
                               <div className="mt-1.5 text-xs text-amber-900 bg-amber-50 border border-amber-200/80 px-2.5 py-1.5 rounded-lg flex items-center gap-1.5">
                                 <ShoppingBag className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                                 <span className="font-medium">सामान: {entry.itemsSummary}</span>
